@@ -115,6 +115,8 @@ function startJob({ jobId, ...request }) {
   port.postMessage({ type: PORT_MSG.START, ...request, playheadTicks: readPlayheadTicks() });
 }
 
+const PAGE_STATUSES = new Set(['injected', 'native-exists', 'no-source']);
+
 window.addEventListener('message', (event) => {
   if (!isBridgeMessage(event, TO_BRIDGE)) return;
   const { type, payload } = event.data;
@@ -122,6 +124,11 @@ window.addEventListener('message', (event) => {
     if (publicSettings) toMain(MSG.SETTINGS, publicSettings);
   } else if (type === MSG.JOB_START && payload?.jobId) {
     startJob(payload);
+  } else if (type === MSG.PAGE_STATUS && PAGE_STATUSES.has(payload?.status)) {
+    // The page can forge this message; it only changes a line of popup text, so validate shape only.
+    chrome.runtime
+      .sendMessage({ type: 'PAGE_STATUS', status: payload.status, label: String(payload.label ?? '').slice(0, 80) })
+      .catch(() => {});
   }
 });
 

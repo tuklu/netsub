@@ -121,6 +121,7 @@ function injectIntoPayload(payload, via) {
         log.debug(`manifest: Netflix already has "${result.label}", no translated track added`);
       }
     }
+    reportPageStatus(results);
     const injected = results.filter((result) => result.status === 'injected');
     for (const result of injected) {
       log.debug(
@@ -160,6 +161,19 @@ Response.prototype.text = async function text() {
     return body;
   }
 };
+
+// Tells the popup why there is (or is not) a translated track. Browse-page trailers are skipped
+// so they do not overwrite the status of the episode being watched.
+function reportPageStatus(results) {
+  if (!WATCH_PAGE_PATTERN.test(window.location.pathname)) return;
+  const pick = (status) => results.find((result) => result.status === status);
+  const outcome = pick('injected') ?? pick('native-exists') ?? pick('no-source');
+  if (!outcome) return;
+  postBridgeMessage(TO_BRIDGE, MSG.PAGE_STATUS, {
+    status: outcome.status,
+    label: outcome.label ?? '',
+  });
+}
 
 // ---- TTML translation ----
 

@@ -401,7 +401,13 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => jobsByTab.delete(tabId));
+// Latest manifest outcome per tab (translated track added, native track exists, nothing usable).
+const pageStatusByTab = new Map();
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  jobsByTab.delete(tabId);
+  pageStatusByTab.delete(tabId);
+});
 
 // ---- Popup API ----
 
@@ -455,15 +461,25 @@ const messageHandlers = {
   },
   GET_JOB_STATUS: async (message) => {
     const { provider } = await loadSettings();
-    return { job: jobStatus(jobsByTab.get(message.tabId)), usage: await usageStatus(provider) };
+    return {
+      job: jobStatus(jobsByTab.get(message.tabId)),
+      page: pageStatusByTab.get(message.tabId) ?? null,
+      usage: await usageStatus(provider),
+    };
+  },
+  PAGE_STATUS: async (message, sender) => {
+    if (sender?.tab?.id != null) {
+      pageStatusByTab.set(sender.tab.id, { status: message.status, label: message.label });
+    }
+    return {};
   },
   EXPORT_SUBTITLES: async (message) => exportJob(jobsByTab.get(message.tabId), message.format),
 };
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const handler = messageHandlers[message?.type];
   if (!handler) return false;
-  handler(message)
+  handler(message, sender)
     .then((result) => sendResponse({ ok: true, ...result }))
     .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
   return true;

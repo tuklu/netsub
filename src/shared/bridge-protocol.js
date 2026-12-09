@@ -12,6 +12,7 @@ export const MSG = {
   SETTINGS: 'settings',
   JOB_START: 'job-start',
   JOB_EVENT: 'job-event',
+  PAGE_STATUS: 'page-status',
 };
 
 export const JOB_PORT_NAME = 'netsub-job';
