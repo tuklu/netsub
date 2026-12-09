@@ -1,6 +1,6 @@
 {
   "name": "netflix-subtitle-translator",
-  "version": "2.0.0",
+  "version": "0.1.0",
   "description": "MV3 extension that adds translated subtitle tracks to Netflix's native player pipeline.",
   "type": "module",
   "scripts": {

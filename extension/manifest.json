@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "NetSub Translate",
-  "version": "2.0.0",
+  "version": "0.1.0",
   "minimum_chrome_version": "111",
   "description": "Adds a translated subtitle track to Netflix's own subtitle menu. Not affiliated with Netflix.",
   "homepage_url": "https://github.com/tuklu/netsub",
