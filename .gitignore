@@ -1,2 +1,7 @@
 node_modules/
 extension/build/
+
+# local notes and AI tooling, not part of the project
+docs/
+.claude/
+CLAUDE.md
