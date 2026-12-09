@@ -11,28 +11,28 @@ export const PROVIDERS = {
 export const PROVIDER_META = {
   [PROVIDERS.GOOGLE_FREE]: {
     id: PROVIDERS.GOOGLE_FREE,
-    label: 'Free (Google Translate)',
+    label: 'Google Translate (free)',
     requiresKey: false,
     batchSize: 30,
     concurrency: 2,
   },
   [PROVIDERS.GOOGLE_CLOUD]: {
     id: PROVIDERS.GOOGLE_CLOUD,
-    label: 'Google Cloud Translate API',
+    label: 'Google Cloud Translation',
     requiresKey: true,
     batchSize: 50,
     concurrency: 4,
   },
   [PROVIDERS.DEEPL]: {
     id: PROVIDERS.DEEPL,
-    label: 'DeepL API (Free / Pro)',
+    label: 'DeepL',
     requiresKey: true,
     batchSize: 50,
     concurrency: 3,
   },
   [PROVIDERS.GEMINI]: {
     id: PROVIDERS.GEMINI,
-    label: 'Google Gemini API',
+    label: 'Gemini',
     requiresKey: true,
     batchSize: 40,
     concurrency: 3,
@@ -40,7 +40,7 @@ export const PROVIDER_META = {
   },
   [PROVIDERS.OPENAI]: {
     id: PROVIDERS.OPENAI,
-    label: 'OpenAI API',
+    label: 'OpenAI or compatible',
     requiresKey: true,
     batchSize: 40,
     concurrency: 3,

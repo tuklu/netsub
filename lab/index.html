@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>NetSub popup lab</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 24px;
+        background: #101319;
+        color: #c9cfdb;
+        font: 13px/1.4 system-ui, sans-serif;
+      }
+      h1 {
+        margin: 0 0 4px;
+        font-size: 16px;
+        color: #e9ecf2;
+      }
+      p {
+        margin: 0 0 20px;
+        color: #8a93a6;
+      }
+      .grid {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 28px 24px;
+        align-items: flex-start;
+      }
+      figure {
+        margin: 0;
+      }
+      figcaption {
+        margin-bottom: 8px;
+        color: #8a93a6;
+      }
+      iframe {
+        display: block;
+        width: 320px;
+        height: 420px;
+        border: 0;
+        border-radius: 8px;
+        box-shadow: 0 8px 28px rgb(0 0 0 / 0.45);
+      }
+    </style>
+  </head>
+  <body>
+    <h1>NetSub popup lab</h1>
+    <p>Every frame is the real popup with a fake extension API. All controls work. Rebuild with <code>bun run build:dev</code> and refresh. The release build has no debug checkbox.</p>
+    <div class="grid" id="grid"></div>
+    <script>
+      const scenarios = [
+        ['ready', 'On Netflix, nothing started yet'],
+        ['translating', 'Translating (progress animates)'],
+        ['done', 'Episode translated'],
+        ['native-exists', 'Netflix already has the language'],
+        ['no-source', 'Only image subtitles'],
+        ['not-netflix', 'Not on Netflix'],
+        ['off', 'Turned off'],
+        ['paused', 'Google Free paused after HTTP 429'],
+        ['limit-reached', 'Daily limit reached'],
+        ['deepl-key', 'DeepL with a bad key'],
+        ['openai-keys', 'OpenAI fields'],
+      ];
+      const grid = document.getElementById('grid');
+      const frames = new Map();
+      for (const [name, label] of scenarios) {
+        const figure = document.createElement('figure');
+        const caption = document.createElement('figcaption');
+        caption.textContent = label;
+        const frame = document.createElement('iframe');
+        frame.title = label;
+        frame.src = `/extension/popup/popup.html?scenario=${name}`;
+        figure.append(caption, frame);
+        grid.append(figure);
+        frames.set(name, frame);
+      }
+      addEventListener('message', (event) => {
+        const frame = frames.get(event.data?.scenario);
+        if (frame && event.data.labHeight) frame.style.height = `${event.data.labHeight}px`;
+      });
+    </script>
+  </body>
+</html>

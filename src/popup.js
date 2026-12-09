@@ -1,431 +1,168 @@
 import { DEFAULT_SECRETS, DEFAULT_SETTINGS, PROVIDERS, PROVIDER_META, TARGET_LANGUAGES } from './shared/constants.js';
+import { IS_DEV_BUILD } from './shared/build-flags.js';
+import { describeStatus, describeUsage } from './shared/popup-status.js';
+
+const STATUS_POLL_MS = 1000;
+const SAVE_DEBOUNCE_MS = 300;
+const NETFLIX_ORIGIN = 'https://www.netflix.com/';
 
 const el = (id) => document.getElementById(id);
 
-const toggleEnabled = el('toggle-enabled');
-const toggleDebug = el('debug-enabled');
-const statusTitle = el('status-title');
-const progressWrap = el('progress-wrap');
-const progressFill = el('progress-fill');
-const progressText = el('progress-text');
-const errorBanner = el('error-banner');
-const errorText = el('error-text');
+const ui = {
+  status: el('status'),
+  statusText: el('status-text'),
+  progress: el('progress'),
+  progressFill: el('progress-fill'),
+  enabled: el('toggle-enabled'),
+  targetLang: el('target-lang'),
+  provider: el('provider'),
+  usageNote: el('usage-note'),
+  testRow: el('test-row'),
+  testButton: el('btn-test'),
+  testResult: el('test-result'),
+  clearCache: el('btn-clear-cache'),
+  clearResult: el('clear-result'),
+  debugRow: el('debug-row'),
+  debug: el('debug-enabled'),
+};
 
-const providerDrawer = el('provider-fields');
-const googleCloudKeyInput = el('google-cloud-key');
-const deeplKeyInput = el('deepl-key');
-const geminiKeyInput = el('gemini-key');
-const geminiModelInput = el('gemini-model');
-const openaiKeyInput = el('openai-key');
-const openaiModelInput = el('openai-model');
-const openaiBaseUrlInput = el('openai-base-url');
-const btnTest = el('btn-test');
-const testResult = el('test-result');
+// Settings key -> input. The background keeps keys in storage.local and the rest in storage.sync.
+const textInputs = {
+  googleCloudApiKey: el('google-cloud-key'),
+  deeplApiKey: el('deepl-key'),
+  geminiApiKey: el('gemini-key'),
+  geminiModel: el('gemini-model'),
+  openaiApiKey: el('openai-key'),
+  openaiModel: el('openai-model'),
+  openaiBaseUrl: el('openai-base-url'),
+};
 
-const btnExportSrt = el('btn-export-srt');
-const btnExportVtt = el('btn-export-vtt');
-const btnClearCache = el('btn-clear-cache');
+let settings = { ...DEFAULT_SETTINGS, ...DEFAULT_SECRETS };
+let netflixTabId = null;
+let saveTimer = null;
 
-const STATUS_POLL_MS = 1000;
+const send = (message) => chrome.runtime.sendMessage(message).catch(() => null);
 
-let currentSettings = { ...DEFAULT_SETTINGS, ...DEFAULT_SECRETS };
-let activeNetflixTabId = null;
-let saveDebounceTimer = null;
+if (!IS_DEV_BUILD) ui.debugRow.remove();
 
-const openSelects = new Set();
-
-function createSvg(tag, attrs = {}) {
-  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    node.setAttribute(k, v);
-  }
-  return node;
+function fillSelect(select, options) {
+  select.replaceChildren(...options.map(({ value, label }) => new Option(label, value)));
 }
 
-function createCustomSelect(container, options, { alignRight = false, onChange } = {}) {
-  let value = options[0]?.value ?? '';
-  container.innerHTML = '';
+fillSelect(ui.targetLang, TARGET_LANGUAGES.map((lang) => ({ value: lang.code, label: lang.name })));
+fillSelect(ui.provider, Object.values(PROVIDER_META).map((meta) => ({ value: meta.id, label: meta.label })));
 
-  const trigger = document.createElement('button');
-  trigger.type = 'button';
-  trigger.className = 'cselect-trigger';
-  trigger.setAttribute('aria-haspopup', 'listbox');
-  trigger.setAttribute('aria-expanded', 'false');
-
-  const valueSpan = document.createElement('span');
-  valueSpan.className = 'cselect-value';
-
-  const chevron = createSvg('svg', {
-    class: 'cselect-chevron',
-    viewBox: '0 0 24 24',
-    fill: 'none',
-    stroke: 'currentColor',
-    'stroke-width': '2',
+function showFieldsFor(provider) {
+  document.querySelectorAll('.provider-fields').forEach((group) => {
+    group.hidden = group.dataset.provider !== provider;
   });
-  chevron.appendChild(
-    createSvg('path', {
-      d: 'M7 10l5 5 5-5',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-    })
-  );
+  ui.testRow.hidden = provider === PROVIDERS.GOOGLE_FREE;
+  showResult(ui.testResult, '');
+}
 
-  trigger.appendChild(valueSpan);
-  trigger.appendChild(chevron);
+function renderSettings() {
+  ui.enabled.checked = Boolean(settings.enabled);
+  ui.debug.checked = Boolean(settings.debug);
+  ui.targetLang.value = settings.targetLang;
+  ui.provider.value = settings.provider;
+  for (const [key, input] of Object.entries(textInputs)) input.value = settings[key] ?? '';
+  textInputs.geminiModel.placeholder = PROVIDER_META.gemini.defaultModel ?? '';
+  textInputs.openaiModel.placeholder = PROVIDER_META.openai.defaultModel ?? '';
+  textInputs.openaiBaseUrl.placeholder = PROVIDER_META.openai.defaultBaseUrl ?? '';
+  showFieldsFor(settings.provider);
+}
 
-  const menu = document.createElement('div');
-  menu.className = alignRight ? 'cselect-menu align-right' : 'cselect-menu';
-  menu.setAttribute('role', 'listbox');
-  menu.hidden = true;
-
-  const optionButtons = new Map();
-
-  for (const opt of options) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'cselect-option';
-    btn.setAttribute('role', 'option');
-    btn.dataset.value = opt.value;
-
-    const lbl = document.createElement('span');
-    lbl.className = 'cselect-option-label';
-    lbl.textContent = opt.label;
-
-    const chk = createSvg('svg', {
-      class: 'cselect-check',
-      viewBox: '0 0 24 24',
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': '2.4',
-    });
-    chk.appendChild(
-      createSvg('path', {
-        d: 'M5 13l4 4L19 7',
-        'stroke-linecap': 'round',
-        'stroke-linejoin': 'round',
-      })
-    );
-    btn.appendChild(lbl);
-    btn.appendChild(chk);
-
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const changed = value !== opt.value;
-      setValue(opt.value);
-      close();
-      if (changed && onChange) onChange(opt.value);
-    });
-
-    menu.appendChild(btn);
-    optionButtons.set(opt.value, { btn, chk, label: opt.label });
-  }
-
-  function syncUI() {
-    const current = optionButtons.get(value) || options[0];
-    valueSpan.textContent = current?.label || '';
-    for (const [k, entry] of optionButtons.entries()) {
-      const isSel = k === value;
-      entry.btn.classList.toggle('selected', isSel);
-      entry.btn.setAttribute('aria-selected', isSel ? 'true' : 'false');
-    }
-  }
-
-  function setValue(nextVal) {
-    if (optionButtons.has(nextVal)) {
-      value = nextVal;
-    }
-    syncUI();
-  }
-
-  function open() {
-    for (const closeOther of openSelects) closeOther();
-    menu.hidden = false;
-    container.classList.add('open');
-    trigger.setAttribute('aria-expanded', 'true');
-    openSelects.add(close);
-    const activeBtn = optionButtons.get(value)?.btn;
-    if (activeBtn) {
-      activeBtn.scrollIntoView({ block: 'nearest' });
-    }
-  }
-
-  function close() {
-    menu.hidden = true;
-    container.classList.remove('open');
-    trigger.setAttribute('aria-expanded', 'false');
-    openSelects.delete(close);
-  }
-
-  trigger.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (menu.hidden) open();
-    else close();
+function renderStatus({ job = null, page = null, usage = null } = {}) {
+  const status = describeStatus({
+    enabled: ui.enabled.checked,
+    onNetflix: netflixTabId != null,
+    settings,
+    job,
+    page,
   });
+  ui.status.dataset.tone = status.tone;
+  ui.statusText.textContent = status.text;
+  ui.progress.hidden = status.progress == null;
+  ui.progressFill.style.width = `${Math.round((status.progress ?? 0) * 100)}%`;
 
-  container.appendChild(trigger);
-  container.appendChild(menu);
-  syncUI();
+  const usageText = usage?.provider === ui.provider.value ? describeUsage(usage) : null;
+  ui.usageNote.hidden = usageText == null;
+  ui.usageNote.textContent = usageText ?? '';
+}
 
-  return {
-    getValue: () => value,
-    setValue,
-    close,
+function showResult(target, text, tone = '', clearAfterMs = 0) {
+  target.textContent = text;
+  target.className = `result ${tone}`.trim();
+  if (clearAfterMs > 0) {
+    setTimeout(() => {
+      if (target.textContent === text) showResult(target, '');
+    }, clearAfterMs);
+  }
+}
+
+function readForm() {
+  const patch = {
+    enabled: ui.enabled.checked,
+    debug: ui.debug.checked,
+    targetLang: ui.targetLang.value,
+    provider: ui.provider.value,
   };
+  for (const [key, input] of Object.entries(textInputs)) patch[key] = input.value.trim();
+  return patch;
 }
 
-document.addEventListener('click', () => {
-  for (const closeFn of Array.from(openSelects)) closeFn();
+async function saveNow() {
+  clearTimeout(saveTimer);
+  const patch = readForm();
+  settings = { ...settings, ...patch };
+  const response = await send({ type: 'UPDATE_SETTINGS', patch });
+  if (response?.ok && response.settings) settings = { ...settings, ...response.settings };
+  await refreshStatus();
+}
+
+function saveSoon() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, SAVE_DEBOUNCE_MS);
+}
+
+async function refreshStatus() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  netflixTabId = tab?.id != null && tab.url?.startsWith(NETFLIX_ORIGIN) ? tab.id : null;
+  const response = await send({ type: 'GET_JOB_STATUS', tabId: netflixTabId });
+  renderStatus(response?.ok ? response : {});
+}
+
+async function testKey() {
+  await saveNow();
+  ui.testButton.disabled = true;
+  showResult(ui.testResult, 'Testing...');
+  const response = await send({ type: 'TEST_PROVIDER', settings });
+  ui.testButton.disabled = false;
+  if (response?.ok) showResult(ui.testResult, 'Key works', 'ok', 3000);
+  else showResult(ui.testResult, response?.error || 'No answer from the extension. Reload it and try again.', 'err');
+}
+
+async function clearSavedTranslations() {
+  const response = await send({ type: 'CLEAR_CACHE' });
+  if (response?.ok) showResult(ui.clearResult, 'Cleared', 'ok', 2000);
+  else showResult(ui.clearResult, response?.error || 'Could not clear', 'err');
+}
+
+ui.enabled.addEventListener('change', saveNow);
+ui.debug.addEventListener('change', saveNow);
+ui.targetLang.addEventListener('change', saveNow);
+ui.provider.addEventListener('change', () => {
+  showFieldsFor(ui.provider.value);
+  saveNow();
 });
+for (const input of Object.values(textInputs)) input.addEventListener('input', saveSoon);
+ui.testButton.addEventListener('click', testKey);
+ui.clearCache.addEventListener('click', clearSavedTranslations);
 
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    for (const closeFn of Array.from(openSelects)) closeFn();
-  }
-});
-
-const targetOptions = TARGET_LANGUAGES.map((l) => ({ value: l.code, label: l.name }));
-const providerOptions = Object.values(PROVIDER_META).map((m) => ({
-  value: m.id,
-  label: m.label,
-}));
-
-const targetSelect = createCustomSelect(el('target-lang-wrap'), targetOptions, {
-  onChange: () => scheduleSave(),
-});
-
-const providerSelect = createCustomSelect(el('provider-wrap'), providerOptions, {
-  onChange: (val) => {
-    updateProviderVisibility(val);
-    showTestFeedback('');
-    scheduleSave();
-  },
-});
-
-function updateProviderVisibility(providerId) {
-  const needsConfig = providerId !== PROVIDERS.GOOGLE_FREE;
-  providerDrawer.hidden = !needsConfig;
-  document.querySelectorAll('.provider-group').forEach((group) => {
-    group.hidden = group.dataset.provider !== providerId;
-  });
-}
-
-function renderSettings(s) {
-  currentSettings = { ...DEFAULT_SETTINGS, ...DEFAULT_SECRETS, ...s };
-  toggleEnabled.checked = Boolean(currentSettings.enabled);
-  toggleDebug.checked = Boolean(currentSettings.debug);
-  targetSelect.setValue(currentSettings.targetLang);
-  providerSelect.setValue(currentSettings.provider);
-  updateProviderVisibility(currentSettings.provider);
-
-  googleCloudKeyInput.value = currentSettings.googleCloudApiKey || '';
-  deeplKeyInput.value = currentSettings.deeplApiKey || '';
-  geminiKeyInput.value = currentSettings.geminiApiKey || '';
-  geminiModelInput.value = currentSettings.geminiModel || PROVIDER_META.gemini.defaultModel;
-  openaiKeyInput.value = currentSettings.openaiApiKey || '';
-  openaiModelInput.value = currentSettings.openaiModel || PROVIDER_META.openai.defaultModel;
-  openaiBaseUrlInput.value = currentSettings.openaiBaseUrl || PROVIDER_META.openai.defaultBaseUrl;
-}
-
-function collectPatchFromInputs() {
-  return {
-    enabled: toggleEnabled.checked,
-    debug: toggleDebug.checked,
-    targetLang: targetSelect.getValue(),
-    provider: providerSelect.getValue(),
-    googleCloudApiKey: googleCloudKeyInput.value.trim(),
-    deeplApiKey: deeplKeyInput.value.trim(),
-    geminiApiKey: geminiKeyInput.value.trim(),
-    geminiModel: geminiModelInput.value.trim() || PROVIDER_META.gemini.defaultModel,
-    openaiApiKey: openaiKeyInput.value.trim(),
-    openaiModel: openaiModelInput.value.trim() || PROVIDER_META.openai.defaultModel,
-    openaiBaseUrl: openaiBaseUrlInput.value.trim() || PROVIDER_META.openai.defaultBaseUrl,
-  };
-}
-
-async function persistPatch(patch) {
-  const resp = await chrome.runtime.sendMessage({ type: 'UPDATE_SETTINGS', patch });
-  if (resp?.ok && resp.settings) {
-    currentSettings = resp.settings;
-  }
-}
-
-function scheduleSave() {
-  if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
-  saveDebounceTimer = setTimeout(() => {
-    persistPatch(collectPatchFromInputs());
-  }, 250);
-}
-
-async function getActiveNetflixTab() {
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  const tab = tabs?.[0];
-  if (tab?.id != null && typeof tab.url === 'string' && tab.url.startsWith('https://www.netflix.com/')) {
-    return tab.id;
-  }
-  return null;
-}
-
-function showError(msg) {
-  if (!msg) {
-    errorBanner.hidden = true;
-    errorText.textContent = '';
-    return;
-  }
-  errorText.textContent = msg;
-  errorBanner.hidden = false;
-}
-
-function hideProgress() {
-  progressWrap.hidden = true;
-  progressText.hidden = true;
-}
-
-async function refreshTabStatus() {
-  activeNetflixTabId = await getActiveNetflixTab();
-  if (activeNetflixTabId == null) {
-    statusTitle.textContent = 'NetSub';
-    hideProgress();
-    showError('');
-    return;
-  }
-
-  const resp = await chrome.runtime
-    .sendMessage({ type: 'GET_JOB_STATUS', tabId: activeNetflixTabId })
-    .catch(() => null);
-  const job = resp?.ok ? resp.job : null;
-  if (!job || job.total === 0) {
-    statusTitle.textContent = 'NetSub';
-    hideProgress();
-    showError('');
-    return;
-  }
-
-  const pct = Math.min(100, Math.round((job.translated / job.total) * 100));
-  const translating = job.state === 'running';
-  statusTitle.textContent = job.movieId ? `Title #${job.movieId}` : 'NetSub';
-  progressWrap.hidden = !translating;
-  progressFill.style.width = `${pct}%`;
-  progressText.hidden = false;
-  progressText.textContent = `${job.translated}/${job.total}`;
-  progressText.className = translating ? 'cue-counter translating' : 'cue-counter active';
-  showError(job.error || '');
-}
-
-function downloadTextFile(filename, content, mimeType) {
-  const blob = new Blob([content], { type: `${mimeType};charset=utf-8` });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-async function handleExport(format) {
-  if (activeNetflixTabId == null) {
-    showError('Open a Netflix video first.');
-    return;
-  }
-  const resp = await chrome.runtime
-    .sendMessage({ type: 'EXPORT_SUBTITLES', tabId: activeNetflixTabId, format })
-    .catch(() => null);
-  if (!resp?.ok) {
-    showError(resp?.error || 'Export failed.');
-    return;
-  }
-  showError('');
-  downloadTextFile(resp.filename, resp.content, resp.mimeType);
-}
-
-let feedbackTimer = null;
-let fadeHideTimer = null;
-
-function showTestFeedback(text, type = '', autoFadeMs = type === 'ok' ? 2000 : 0) {
-  if (feedbackTimer) {
-    clearTimeout(feedbackTimer);
-    feedbackTimer = null;
-  }
-  if (fadeHideTimer) {
-    clearTimeout(fadeHideTimer);
-    fadeHideTimer = null;
-  }
-
-  if (!text) {
-    testResult.hidden = true;
-    testResult.textContent = '';
-    testResult.className = 'test-feedback';
-    return;
-  }
-
-  testResult.hidden = false;
-  testResult.textContent = text;
-  testResult.className = `test-feedback ${type}`.trim();
-
-  if (autoFadeMs > 0) {
-    feedbackTimer = setTimeout(() => {
-      testResult.classList.add('fading');
-      fadeHideTimer = setTimeout(() => {
-        showTestFeedback('');
-      }, 360);
-    }, autoFadeMs);
-  }
-}
-
-// ---- Wire Events ----
 (async () => {
-  const resp = await chrome.runtime.sendMessage({ type: 'GET_SETTINGS' });
-  if (resp?.ok && resp.settings) {
-    renderSettings(resp.settings);
-  }
-  await refreshTabStatus();
+  const response = await send({ type: 'GET_SETTINGS' });
+  if (response?.ok && response.settings) settings = { ...settings, ...response.settings };
+  renderSettings();
+  await refreshStatus();
+  setInterval(refreshStatus, STATUS_POLL_MS);
 })();
-
-setInterval(refreshTabStatus, STATUS_POLL_MS);
-
-toggleEnabled.addEventListener('change', () => persistPatch({ enabled: toggleEnabled.checked }));
-toggleDebug.addEventListener('change', () => persistPatch({ debug: toggleDebug.checked }));
-
-[
-  googleCloudKeyInput,
-  deeplKeyInput,
-  geminiKeyInput,
-  geminiModelInput,
-  openaiKeyInput,
-  openaiModelInput,
-  openaiBaseUrlInput,
-].forEach((input) => {
-  input.addEventListener('input', scheduleSave);
-});
-
-btnTest.addEventListener('click', async () => {
-  const patch = collectPatchFromInputs();
-  await persistPatch(patch);
-  showTestFeedback('Testing…');
-  btnTest.disabled = true;
-
-  try {
-    const resp = await chrome.runtime.sendMessage({
-      type: 'TEST_PROVIDER',
-      settings: { ...currentSettings, ...patch },
-    });
-    if (resp?.ok) {
-      showTestFeedback(`✓ ${resp.sample}`, 'ok');
-    } else {
-      showTestFeedback(resp?.error || 'Failed', 'err');
-    }
-  } catch (err) {
-    showTestFeedback(err?.message || 'Error', 'err');
-  } finally {
-    btnTest.disabled = false;
-  }
-});
-
-btnExportSrt.addEventListener('click', () => handleExport('srt'));
-btnExportVtt.addEventListener('click', () => handleExport('vtt'));
-
-btnClearCache.addEventListener('click', async () => {
-  await chrome.runtime.sendMessage({ type: 'CLEAR_CACHE' });
-  showTestFeedback('✓ Cache cleared', 'ok', 1500);
-});
