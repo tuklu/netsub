@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   SYNTHETIC_ID_MARK,
+  findNativeTrack,
   injectSyntheticTracks,
   isSyntheticTrack,
   pickSourceTrack,
@@ -132,6 +133,38 @@ test('falls back to another TTML profile and never offers WebVTT-only tracks', (
     track({ ttDownloadables: { 'webvtt-lssdh-ios8': { downloadUrls: { 1: SIGNED_URL } } } }),
   ]);
   assert.deepEqual(injectSyntheticTracks(vttOnly, options), [{ status: 'no-source' }]);
+});
+
+test('no translated track when Netflix already has the target language, SDH included', () => {
+  const options = { targetLang: 'en', targetLabel: 'English' };
+  const withSdh = manifest([
+    track(),
+    track({ language: 'en', languageDescription: 'English (CC)', trackType: 'ASSISTIVE', ttDownloadables: {} }),
+  ]);
+  assert.deepEqual(injectSyntheticTracks(withSdh, options), [
+    { status: 'native-exists', label: 'English (CC)' },
+  ]);
+  assert.equal(withSdh.result.timedtexttracks.length, 2);
+
+  const forcedOnly = manifest([
+    track(),
+    track({ language: 'en', trackType: 'FORCED', isForcedNarrative: true }),
+  ]);
+  assert.equal(injectSyntheticTracks(forcedOnly, options)[0].status, 'injected');
+});
+
+test('findNativeTrack maps Netflix regional codes onto target languages', () => {
+  const tracks = [
+    track({ language: 'pt-BR', new_track_id: 'br' }),
+    track({ language: 'zh-Hant', new_track_id: 'hant' }),
+    track({ language: 'es-ES', new_track_id: 'castilian' }),
+  ];
+  assert.equal(findNativeTrack(tracks, 'pt')?.new_track_id, 'br');
+  assert.equal(findNativeTrack(tracks, 'pt-PT'), null);
+  assert.equal(findNativeTrack(tracks, 'zh-TW')?.new_track_id, 'hant');
+  assert.equal(findNativeTrack(tracks, 'zh-CN'), null);
+  assert.equal(findNativeTrack(tracks, 'es')?.new_track_id, 'castilian');
+  assert.equal(findNativeTrack([track({ language: 'pt' })], 'pt-PT')?.language, 'pt');
 });
 
 test('stripTranslateTag only removes our params and never re-encodes the signed query', () => {

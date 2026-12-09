@@ -115,6 +115,11 @@ function injectIntoPayload(payload, via) {
       targetLang: settings.targetLang,
       targetLabel: settings.targetLabel,
     });
+    for (const result of results) {
+      if (result.status === 'native-exists') {
+        log.debug(`manifest: Netflix already has "${result.label}", no translated track added`);
+      }
+    }
     const injected = results.filter((result) => result.status === 'injected');
     for (const result of injected) {
       log.debug(

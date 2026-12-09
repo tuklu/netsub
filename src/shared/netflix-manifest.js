@@ -64,8 +64,7 @@ function preferredProfileOf(track) {
 }
 
 function sourceTrackRank(track, targetLang) {
-  const isForced = track.isForcedNarrative === true || track.trackType === 'FORCED';
-  const typeRank = isForced ? 4 : track.trackType === 'ASSISTIVE' ? 2 : 0;
+  const typeRank = isForcedTrack(track) ? 4 : track.trackType === 'ASSISTIVE' ? 2 : 0;
   const sameLanguagePenalty = baseLanguage(track.language) === baseLanguage(targetLang) ? 1 : 0;
   return typeRank + sameLanguagePenalty;
 }
@@ -161,6 +160,34 @@ export function toProviderLanguage(netflixLang) {
   return baseLanguage(lower);
 }
 
+// Maps a Netflix track language onto the extension's target-language codes. Portuguese is the
+// one split that matters: the "pt" target means Brazilian, and Netflix tags Brazilian as pt-BR.
+function asTargetLanguage(netflixLang) {
+  const lower = String(netflixLang || '').toLowerCase();
+  if (lower === 'pt-br') return 'pt';
+  if (lower === 'pt' || lower.startsWith('pt-')) return 'pt-PT';
+  return toProviderLanguage(lower);
+}
+
+function isForcedTrack(track) {
+  return track.isForcedNarrative === true || track.trackType === 'FORCED';
+}
+
+// A full (non-forced) Netflix track in the target language, regular or SDH/CC, hydrated or not.
+// Forced narratives only cover foreign-language signs and lines, so they do not count.
+export function findNativeTrack(tracks, targetLang) {
+  return (
+    tracks.find(
+      (track) =>
+        track &&
+        !track.isNoneTrack &&
+        !isSyntheticTrack(track) &&
+        !isForcedTrack(track) &&
+        asTargetLanguage(track.language) === targetLang
+    ) ?? null
+  );
+}
+
 function tagDownloadable(downloadable, tag) {
   const tagged = { ...downloadable };
   if (downloadable.downloadUrls && typeof downloadable.downloadUrls === 'object') {
@@ -217,12 +244,17 @@ export function buildSyntheticTrack(source, { targetLang, targetLabel, movieId =
  * Response.text and JSON.parse is injected once.
  *
  * @returns {Array<{status: 'injected', tag: object, profile: string, sourceUrl: string}
+ *   | {status: 'native-exists', label: string}
  *   | {status: 'already-injected' | 'no-source'}>}
  */
 export function injectSyntheticTracks(root, { targetLang, targetLabel }) {
   return findTrackContainers(root).map((container) => {
     const tracks = container.timedtexttracks;
     if (tracks.some(isSyntheticTrack)) return { status: 'already-injected' };
+    const native = findNativeTrack(tracks, targetLang);
+    if (native) {
+      return { status: 'native-exists', label: String(native.languageDescription ?? native.language) };
+    }
     const source = pickSourceTrack(tracks, targetLang);
     if (!source) return { status: 'no-source' };
     const movieId = container.movieId ?? container.viewableId ?? '';
