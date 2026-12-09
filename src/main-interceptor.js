@@ -20,6 +20,7 @@ import {
   isBridgeMessage,
   postBridgeMessage,
 } from './shared/bridge-protocol.js';
+import { IS_DEV_BUILD } from './shared/build-flags.js';
 import {
   MANIFEST_MARKER,
   injectSyntheticTracks,
@@ -55,7 +56,7 @@ const EMULATED_XHR_PROPS = [
 const log = {
   warn: (...args) => console.warn('[netsub]', ...args),
   debug: (...args) => {
-    if (settings?.debug) console.info('[netsub]', ...args);
+    if (IS_DEV_BUILD && settings?.debug) console.info('[netsub]', ...args);
   },
 };
 

@@ -1,4 +1,5 @@
 import { JOB_EVENT, JOB_PORT_NAME, PORT_MSG } from './shared/bridge-protocol.js';
+import { IS_DEV_BUILD } from './shared/build-flags.js';
 import {
   CONTEXT_CUES,
   DEFAULT_SECRETS,
@@ -30,7 +31,7 @@ const log = {
 };
 
 function debugLog(job, ...args) {
-  if (job.settings?.debug) console.info('[netsub]', ...args);
+  if (IS_DEV_BUILD && job.settings?.debug) console.info('[netsub]', ...args);
 }
 
 // ---- Settings ----

@@ -4,7 +4,8 @@
   "description": "MV3 extension that adds translated subtitle tracks to Netflix's native player pipeline.",
   "type": "module",
   "scripts": {
-    "build": "bun build src/main-interceptor.js src/isolated-bridge.js src/background.js src/popup.js --outdir extension/build --format iife --target browser",
+    "build": "bun build src/main-interceptor.js src/isolated-bridge.js src/background.js src/popup.js --outdir extension/build --format iife --target browser --define __DEV_BUILD__=false --minify-syntax",
+    "build:dev": "bun build src/main-interceptor.js src/isolated-bridge.js src/background.js src/popup.js --outdir extension/build --format iife --target browser --define __DEV_BUILD__=true",
     "test": "bun test"
   },
   "devDependencies": {
