@@ -22,7 +22,7 @@ const ui = {
   testResult: el('test-result'),
   clearCache: el('btn-clear-cache'),
   clearResult: el('clear-result'),
-  debugRow: el('debug-row'),
+  devTools: el('dev-tools'),
   debug: el('debug-enabled'),
 };
 
@@ -43,7 +43,9 @@ let saveTimer = null;
 
 const send = (message) => chrome.runtime.sendMessage(message).catch(() => null);
 
-if (!IS_DEV_BUILD) ui.debugRow.remove();
+// Saved translations expire on their own (LRU) and a translator switch re-translates, so clearing
+// them and debug logging are developer tools only.
+if (!IS_DEV_BUILD) ui.devTools.remove();
 
 function fillSelect(select, options) {
   select.replaceChildren(...options.map(({ value, label }) => new Option(label, value)));
