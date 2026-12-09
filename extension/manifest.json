@@ -2,13 +2,17 @@
   "manifest_version": 3,
   "name": "NetSub Translate",
   "version": "2.0.0",
-  "description": "Adds machine-translated subtitle tracks to Netflix's native Audio & Subtitles menu, rendered by Netflix's own player.",
+  "minimum_chrome_version": "111",
+  "description": "Adds a translated subtitle track to Netflix's own subtitle menu. Not affiliated with Netflix.",
+  "homepage_url": "https://github.com/tuklu/netsub",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "permissions": ["storage"],
+  "permissions": [
+    "storage"
+  ],
   "host_permissions": [
     "https://www.netflix.com/*",
     "https://translate.googleapis.com/*",
@@ -32,14 +36,22 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://www.netflix.com/*"],
-      "js": ["build/main-interceptor.js"],
+      "matches": [
+        "https://www.netflix.com/*"
+      ],
+      "js": [
+        "build/main-interceptor.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["https://www.netflix.com/*"],
-      "js": ["build/isolated-bridge.js"],
+      "matches": [
+        "https://www.netflix.com/*"
+      ],
+      "js": [
+        "build/isolated-bridge.js"
+      ],
       "run_at": "document_start"
     }
   ]

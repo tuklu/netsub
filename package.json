@@ -7,7 +7,8 @@
     "build": "bun build src/main-interceptor.js src/isolated-bridge.js src/background.js src/popup.js --outdir extension/build --format iife --target browser --define __DEV_BUILD__=false --minify-syntax",
     "build:dev": "bun build src/main-interceptor.js src/isolated-bridge.js src/background.js src/popup.js --outdir extension/build --format iife --target browser --define __DEV_BUILD__=true",
     "test": "bun test",
-    "lab": "bun run build:dev && bun lab/serve.js"
+    "lab": "bun run build:dev && bun lab/serve.js",
+    "package": "scripts/package.sh"
   },
   "devDependencies": {
     "@xmldom/xmldom": "^0.9.12"

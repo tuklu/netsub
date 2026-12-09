@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Store screenshot</title>
+    <style>
+      body {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        width: 1280px;
+        height: 800px;
+        margin: 0;
+        padding: 0 64px;
+        box-sizing: border-box;
+        background: #101012;
+        color: #f2f2f4;
+        font: 15px/1.4 system-ui, sans-serif;
+      }
+      h1 {
+        margin: 0 0 40px;
+        font-size: 34px;
+        font-weight: 600;
+      }
+      .row {
+        display: flex;
+        gap: 40px;
+        align-items: flex-start;
+      }
+      .frame {
+        width: 352px;
+      }
+      iframe {
+        display: block;
+        width: 320px;
+        height: 260px;
+        border: 0;
+        border-radius: 8px;
+        transform: scale(1.1);
+        transform-origin: top left;
+        box-shadow: 0 10px 40px rgb(0 0 0 / 0.5);
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Translated subtitles in Netflix's own subtitle menu</h1>
+    <div class="row">
+      <div class="frame"><iframe src="/extension/popup/popup.html?scenario=translating"></iframe></div>
+      <div class="frame"><iframe src="/extension/popup/popup.html?scenario=done"></iframe></div>
+      <div class="frame"><iframe src="/extension/popup/popup.html?scenario=native-exists"></iframe></div>
+    </div>
+    <script>
+      addEventListener('message', (event) => {
+        const frame = [...document.querySelectorAll('iframe')].find((f) => f.src.endsWith(event.data?.scenario));
+        if (frame && event.data.labHeight) frame.style.height = `${event.data.labHeight}px`;
+      });
+    </script>
+  </body>
+</html>

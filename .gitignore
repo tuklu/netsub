@@ -1,5 +1,6 @@
 node_modules/
 extension/build/
+dist/
 
 # local notes and AI tooling, not part of the project
 docs/
