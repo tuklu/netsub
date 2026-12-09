@@ -34,6 +34,7 @@ cross-origin requests.
 bun install         # test dependency only
 bun run build:dev   # adds a "Debug logs" checkbox to the popup, logs go to the console
 bun run lab         # every popup state side by side at http://localhost:5178
+bun run package     # Web Store zip and signed .crx in dist/
 bun test
 ```
 
@@ -47,3 +48,5 @@ nobody tested them, get closed.
 
 GPL-3.0-or-later. Free software, and it stays that way: forks and modified versions have to be
 GPL too. See [LICENSE](LICENSE).
+
+Privacy: no servers, no tracking. Details in [PRIVACY.md](PRIVACY.md).
