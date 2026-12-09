@@ -2,6 +2,7 @@ import { JOB_EVENT, JOB_PORT_NAME, PORT_MSG } from './shared/bridge-protocol.js'
 import { IS_DEV_BUILD } from './shared/build-flags.js';
 import {
   CONTEXT_CUES,
+  DAILY_CHAR_LIMITS,
   DEFAULT_SECRETS,
   DEFAULT_SETTINGS,
   PROVIDER_META,
@@ -119,6 +120,81 @@ async function clearCache() {
   await chrome.storage.local.remove([...keys, CACHE_INDEX_KEY]);
 }
 
+// ---- Daily usage and throttle pauses ----
+
+const USAGE_KEY = 'usage_v1';
+// Retrying a throttled keyless endpoint keeps the IP blocked; stop and wait instead.
+const THROTTLE_PAUSE_MS = 10 * 60 * 1000;
+
+let usageRecord = null;
+let usageWrites = Promise.resolve();
+
+function localDay(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+async function loadUsage() {
+  usageRecord ??= (await chrome.storage.local.get(USAGE_KEY))[USAGE_KEY] ?? null;
+  const today = localDay();
+  if (usageRecord?.day !== today) {
+    usageRecord = { day: today, chars: {}, pausedUntil: usageRecord?.pausedUntil ?? {} };
+  }
+  return usageRecord;
+}
+
+function saveUsage() {
+  const snapshot = structuredClone(usageRecord);
+  usageWrites = usageWrites
+    .then(() => chrome.storage.local.set({ [USAGE_KEY]: snapshot }))
+    .catch((err) => log.warn('usage write failed:', err));
+}
+
+const providerName = (provider) => PROVIDER_META[provider]?.label ?? provider;
+const formatCount = (n) => n.toLocaleString('en-US');
+const formatClock = (epochMs) =>
+  new Date(epochMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+async function assertProviderAvailable(provider, chars) {
+  const usage = await loadUsage();
+  const pausedUntil = usage.pausedUntil[provider] ?? 0;
+  if (pausedUntil > Date.now()) {
+    throw new TranslationError(
+      `${providerName(provider)} is paused after too many requests. Trying again at ${formatClock(pausedUntil)}.`,
+      { provider }
+    );
+  }
+  const limit = DAILY_CHAR_LIMITS[provider] ?? 0;
+  if (limit > 0 && (usage.chars[provider] ?? 0) + chars > limit) {
+    throw new TranslationError(
+      `Daily limit of ${formatCount(limit)} characters for ${providerName(provider)} reached. It resets at midnight.`,
+      { provider }
+    );
+  }
+}
+
+async function recordUsage(provider, chars) {
+  const usage = await loadUsage();
+  usage.chars[provider] = (usage.chars[provider] ?? 0) + chars;
+  saveUsage();
+}
+
+async function pauseProvider(provider) {
+  const usage = await loadUsage();
+  usage.pausedUntil[provider] = Date.now() + THROTTLE_PAUSE_MS;
+  saveUsage();
+}
+
+async function usageStatus(provider) {
+  const usage = await loadUsage();
+  return {
+    provider,
+    usedChars: usage.chars[provider] ?? 0,
+    limitChars: DAILY_CHAR_LIMITS[provider] ?? 0,
+    pausedUntil: usage.pausedUntil[provider] ?? 0,
+  };
+}
+
 // ---- Rate limiting ----
 
 const providerCooldownUntil = new Map();
@@ -127,12 +203,20 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function translateWithRetry(params, onRetry = () => {}) {
   const provider = params.settings.provider;
+  const chars = params.texts.reduce((sum, text) => sum + text.length, 0);
   for (let attempt = 1; ; attempt++) {
+    await assertProviderAvailable(provider, chars);
     const cooldown = (providerCooldownUntil.get(provider) ?? 0) - Date.now();
     if (cooldown > 0) await sleep(cooldown);
     try {
-      return await translateTexts(params);
+      const output = await translateTexts(params);
+      await recordUsage(provider, chars);
+      return output;
     } catch (err) {
+      if (provider === PROVIDERS.GOOGLE_FREE && err.status === 429) {
+        await pauseProvider(provider);
+        await assertProviderAvailable(provider, chars);
+      }
       const retryable = err instanceof TranslationError && err.retryable;
       if (!retryable || attempt >= MAX_ATTEMPTS) throw err;
       const delay = (err.retryAfterMs ?? 500 * 2 ** attempt) + Math.random() * 300;
@@ -369,7 +453,10 @@ const messageHandlers = {
     await clearCache();
     return {};
   },
-  GET_JOB_STATUS: async (message) => ({ job: jobStatus(jobsByTab.get(message.tabId)) }),
+  GET_JOB_STATUS: async (message) => {
+    const { provider } = await loadSettings();
+    return { job: jobStatus(jobsByTab.get(message.tabId)), usage: await usageStatus(provider) };
+  },
   EXPORT_SUBTITLES: async (message) => exportJob(jobsByTab.get(message.tabId), message.format),
 };
 

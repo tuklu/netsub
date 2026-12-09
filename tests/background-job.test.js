@@ -31,8 +31,13 @@ globalThis.chrome = {
 };
 
 // Keyless Google endpoint: echo every non-marker line wrapped as T(...).
+let throttled = false;
+
 globalThis.fetch = async (url) => {
   translateRequests++;
+  if (throttled) {
+    return { ok: false, status: 429, statusText: 'Too Many Requests', text: async () => '<html>Sorry...</html>' };
+  }
   const q = new URL(url).searchParams.get('q');
   const translated = q
     .split('\n')
@@ -143,4 +148,38 @@ test('legacy v1 storage migrates keys to local and drops the per-line cache', as
   assert.equal('timingOffsetMs' in stores.sync.netsub_settings_v1, false);
   assert.equal(stores.sync.netsub_settings_v1.enabled, false);
   assert.equal(stores.local.netsub_translation_cache_v1, undefined);
+});
+
+test('usage is counted per provider and reported with the job status', async () => {
+  const status = await sendMessage({ type: 'GET_JOB_STATUS', tabId: 1 });
+  assert.equal(status.usage.provider, 'google_free');
+  assert.equal(status.usage.limitChars, 500_000);
+  // 100 cues of "line N" from the first test; the cached repeat job adds nothing.
+  assert.equal(status.usage.usedChars, makeCues(100).reduce((sum, cue) => sum + cue.text.length, 0));
+});
+
+test('a batch that would pass the daily limit fails before any request', async () => {
+  const before = translateRequests;
+  const huge = [{ text: 'x'.repeat(500_001), beginTicks: 0, endTicks: SECOND }];
+  const events = await runJob({ ...START, baseKey: 'T-huge|fp', cues: huge }, 3);
+  assert.equal(translateRequests, before);
+  assert.equal(events.at(-1).type, JOB_EVENT.FAILED);
+  assert.match(events.at(-1).message, /Daily limit of 500,000 characters/);
+});
+
+test('HTTP 429 from Google Free pauses it at once instead of retrying', async () => {
+  throttled = true;
+  const before = translateRequests;
+  const events = await runJob({ ...START, baseKey: 'T-429|fp', cues: makeCues(10), playheadTicks: 0 }, 4);
+  assert.equal(translateRequests - before, 1, 'one request, no retries');
+  assert.match(events.at(-1).message, /paused after too many requests/);
+
+  throttled = false;
+  const afterPause = translateRequests;
+  const next = await runJob({ ...START, baseKey: 'T-next|fp', cues: makeCues(10) }, 5);
+  assert.equal(translateRequests, afterPause, 'still paused, nothing sent');
+  assert.equal(next.at(-1).type, JOB_EVENT.FAILED);
+
+  const status = await sendMessage({ type: 'GET_JOB_STATUS', tabId: 5 });
+  assert.ok(status.usage.pausedUntil > Date.now());
 });

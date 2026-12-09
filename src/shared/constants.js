@@ -82,6 +82,12 @@ export const TARGET_LANGUAGES = [
   { code: 'he', name: 'Hebrew', deepl: 'HE' },
 ];
 
+// Characters per local day. Google Free has no published quota and blocks by IP when pushed,
+// so this is a self-imposed guard. Paid providers bill per character and have no cap here.
+export const DAILY_CHAR_LIMITS = {
+  [PROVIDERS.GOOGLE_FREE]: 500_000,
+};
+
 export const SETTINGS_STORAGE_KEY = 'netsub_settings_v1';
 export const SECRETS_STORAGE_KEY = 'netsub_secrets_v1';
 
