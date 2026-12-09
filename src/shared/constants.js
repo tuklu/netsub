@@ -93,6 +93,7 @@ export const DEFAULT_SETTINGS = {
   geminiModel: 'gemini-2.5-flash',
   openaiModel: 'gpt-4o-mini',
   openaiBaseUrl: 'https://api.openai.com/v1',
+  debug: false,
 };
 
 // Device-local only; never sent to content scripts.

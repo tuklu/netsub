@@ -86,6 +86,22 @@
         <div class="test-feedback" id="test-result" hidden></div>
       </section>
 
+      <!-- Debug -->
+      <section class="section">
+        <label class="toggle-row" title="Log subtitle requests and translation batches to the console">
+          <span class="toggle-label">
+            <svg class="row-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M9 9h6v8a3 3 0 0 1-6 0V9zM9 9a3 3 0 0 1 6 0M4 13h5M15 13h5M5 7l4 3M19 7l-4 3M5 20l4-3M19 20l-4-3" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Debug logs</span>
+          </span>
+          <span class="switch switch-sm">
+            <input type="checkbox" id="debug-enabled" />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+      </section>
+
       <!-- Actions -->
       <footer class="dock">
         <button type="button" class="dock-btn dock-accent" id="btn-export-srt" title="Download .srt">

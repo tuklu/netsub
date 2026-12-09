@@ -29,6 +29,10 @@ const log = {
   warn: (...args) => console.warn('[netsub]', ...args),
 };
 
+function debugLog(job, ...args) {
+  if (job.settings?.debug) console.info('[netsub]', ...args);
+}
+
 // ---- Settings ----
 
 function pick(source, keys) {
@@ -120,7 +124,7 @@ const providerCooldownUntil = new Map();
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function translateWithRetry(params) {
+async function translateWithRetry(params, onRetry = () => {}) {
   const provider = params.settings.provider;
   for (let attempt = 1; ; attempt++) {
     const cooldown = (providerCooldownUntil.get(provider) ?? 0) - Date.now();
@@ -133,6 +137,7 @@ async function translateWithRetry(params) {
       const delay = (err.retryAfterMs ?? 500 * 2 ** attempt) + Math.random() * 300;
       // A 429 means the whole provider is throttled, so every worker of every job backs off.
       if (err.status === 429) providerCooldownUntil.set(provider, Date.now() + delay);
+      onRetry({ attempt, delay, err });
       await sleep(delay);
     }
   }
@@ -182,6 +187,8 @@ async function runWorker(job, meta) {
 
     const priority = !job.priorityClaimed;
     job.priorityClaimed = true;
+    const range = `cues ${batch.indices[0]}-${batch.indices.at(-1)}`;
+    const batchStartedAt = Date.now();
     batch.indices.forEach((i) => job.inFlight.add(i));
     try {
       const output = await translateWithRetry({
@@ -190,7 +197,13 @@ async function runWorker(job, meta) {
         targetLang: job.targetLang,
         context: { before: batch.contextBefore, after: batch.contextAfter },
         settings: job.settings,
-      });
+      }, ({ attempt, delay, err }) =>
+        debugLog(job, `batch ${range}: attempt ${attempt} failed (${err.message}), retrying in ${Math.round(delay)}ms`)
+      );
+      debugLog(
+        job,
+        `batch ${range} (${batch.indices.length}${priority ? ', playhead' : ''}) translated in ${Date.now() - batchStartedAt}ms, ${translatedCount(job) + batch.indices.length}/${job.cues.length}`
+      );
       batch.indices.forEach((cueIndex, k) => {
         job.translations[cueIndex] = output[k] ?? '';
       });
@@ -201,6 +214,7 @@ async function runWorker(job, meta) {
       });
       schedulePersist(job);
     } catch (err) {
+      debugLog(job, `batch ${range} failed for good: ${err.message}`);
       job.error = err;
     } finally {
       batch.indices.forEach((i) => job.inFlight.delete(i));
@@ -213,15 +227,22 @@ async function runJob(job) {
   const provider = job.settings.provider in PROVIDER_META ? job.settings.provider : PROVIDERS.GOOGLE_FREE;
   const meta = PROVIDER_META[provider];
   job.cacheKey = `${job.baseKey}|${job.targetLang}|${provider}`;
+  const startedAt = Date.now();
+  debugLog(
+    job,
+    `job: ${job.cues.length} cues, ${job.sourceLang} -> ${job.targetLang}, ${provider} (batch ${meta.batchSize} x${meta.concurrency}), playhead cue ${findPivotIndex(job.cues, job.playheadTicks)}`
+  );
 
   const cached = await readCache(job.cacheKey);
   if (Array.isArray(cached?.translations) && cached.translations.length === job.cues.length) {
     job.translations = cached.translations.slice();
     if (cached.complete) {
       job.state = 'done';
-      postToJob(job, { type: JOB_EVENT.DONE, translations: job.translations });
+      debugLog(job, 'job: cache hit, complete episode, no API calls');
+      postToJob(job, { type: JOB_EVENT.DONE, translations: job.translations, fromCache: true });
       return;
     }
+    debugLog(job, `job: partial cache hit, resuming with ${translatedCount(job)}/${job.cues.length} done`);
     const seeded = job.translations
       .map((text, i) => [i, text])
       .filter(([, text]) => text != null);
@@ -233,6 +254,10 @@ async function runJob(job) {
   job.persistTimer = null;
   await persistJob(job);
 
+  debugLog(
+    job,
+    `job: finished in ${Date.now() - startedAt}ms, ${translatedCount(job)}/${job.cues.length} translated${job.cancelled ? ' (tab gone, partial result cached)' : ''}`
+  );
   if (job.error) {
     job.state = 'failed';
     job.errorMessage = job.error.message || String(job.error);

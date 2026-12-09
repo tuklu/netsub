@@ -45,6 +45,8 @@ async function loadPublicSettings() {
       enabled: Boolean(merged.enabled),
       targetLang: merged.targetLang,
       targetLabel: getLanguageName(merged.targetLang),
+      provider: merged.provider,
+      debug: Boolean(merged.debug),
     };
     toMain(MSG.SETTINGS, publicSettings);
   } catch (err) {

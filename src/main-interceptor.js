@@ -54,7 +54,12 @@ const EMULATED_XHR_PROPS = [
 
 const log = {
   warn: (...args) => console.warn('[netsub]', ...args),
+  debug: (...args) => {
+    if (settings?.debug) console.info('[netsub]', ...args);
+  },
 };
+
+const elapsedSince = (start) => `${Math.round(performance.now() - start)}ms`;
 
 // Captured before Netflix code runs so later page-side wrapping cannot affect our own requests.
 const nativeJsonParse = JSON.parse;
@@ -78,8 +83,10 @@ window.addEventListener('message', (event) => {
   if (!isBridgeMessage(event, TO_MAIN)) return;
   const { type, payload } = event.data;
   if (type === MSG.SETTINGS) {
+    const previous = settings;
     settings = payload;
-    completedTtml.clear();
+    // Memory keys already include the target language; only a provider switch invalidates them.
+    if (previous && previous.provider !== payload?.provider) completedTtml.clear();
   } else if (type === MSG.JOB_EVENT) {
     jobListeners.get(payload?.jobId)?.(payload.event);
   }
@@ -98,17 +105,17 @@ function startTranslationJob(request, onEvent) {
 
 // ---- Manifest hook ----
 
-function injectIntoPayload(payload) {
+function injectIntoPayload(payload, via) {
   // Settings arrive milliseconds after document_start; the manifest arrives seconds later.
   // If they are somehow missing, leave Netflix untouched.
   if (!settings?.enabled || !payload || typeof payload !== 'object') return false;
   try {
-    return (
-      injectSyntheticTracks(payload, {
-        targetLang: settings.targetLang,
-        targetLabel: settings.targetLabel,
-      }) > 0
-    );
+    const injected = injectSyntheticTracks(payload, {
+      targetLang: settings.targetLang,
+      targetLabel: settings.targetLabel,
+    });
+    if (injected > 0) log.debug(`manifest: added "${settings.targetLabel} [Translated]" track via ${via}`);
+    return injected > 0;
   } catch (err) {
     log.warn('track injection failed:', err);
     return false;
@@ -118,14 +125,14 @@ function injectIntoPayload(payload) {
 JSON.parse = function parse(text, reviver) {
   const result = nativeJsonParse.apply(JSON, arguments);
   if (settings?.enabled && typeof text === 'string' && text.includes(MANIFEST_MARKER)) {
-    injectIntoPayload(result);
+    injectIntoPayload(result, 'JSON.parse');
   }
   return result;
 };
 
 Response.prototype.json = async function json() {
   const result = await nativeResponseJson.call(this);
-  injectIntoPayload(result);
+  injectIntoPayload(result, 'Response.json');
   return result;
 };
 
@@ -134,7 +141,7 @@ Response.prototype.text = async function text() {
   if (!settings?.enabled || !body.includes(MANIFEST_MARKER)) return body;
   try {
     const parsed = nativeJsonParse(body);
-    return injectIntoPayload(parsed) ? JSON.stringify(parsed) : body;
+    return injectIntoPayload(parsed, 'Response.text') ? JSON.stringify(parsed) : body;
   } catch {
     return body;
   }
@@ -174,7 +181,10 @@ async function translateTtml(sourceText, tag) {
   const cues = extractCues(doc);
   if (cues.length === 0) return sourceText;
 
+  const startedAt = performance.now();
   const translations = new Array(cues.length).fill(null);
+  const translatedCount = () => translations.filter(Boolean).length;
+  log.debug(`translate: ${cues.length} cues, ${tag.sourceLang} -> ${tag.targetLang}, provider ${settings?.provider ?? '?'}`);
   const render = () => {
     try {
       translations.forEach((text, i) => {
@@ -189,13 +199,14 @@ async function translateTtml(sourceText, tag) {
 
   return new Promise((resolve) => {
     let delivered = false;
-    const deliver = () => {
+    const deliver = (reason) => {
       if (delivered) return;
       delivered = true;
       clearTimeout(timer);
+      log.debug(`serve: PARTIAL (${reason}) ${translatedCount()}/${cues.length} cues translated after ${elapsedSince(startedAt)}`);
       resolve(render());
     };
-    const timer = setTimeout(deliver, FIRST_BATCH_WAIT_MS);
+    const timer = setTimeout(() => deliver(`no playhead batch within ${FIRST_BATCH_WAIT_MS}ms`), FIRST_BATCH_WAIT_MS);
 
     startTranslationJob(
       {
@@ -212,7 +223,7 @@ async function translateTtml(sourceText, tag) {
       (event) => {
         if (event?.type === JOB_EVENT.BATCH) {
           for (const [i, text] of event.entries) translations[i] = text;
-          if (event.priority) deliver();
+          if (event.priority) deliver('playhead batch ready');
         } else if (event?.type === JOB_EVENT.DONE) {
           event.translations.forEach((text, i) => {
             translations[i] = text;
@@ -222,11 +233,17 @@ async function translateTtml(sourceText, tag) {
           clearTimeout(timer);
           const full = render();
           rememberCompleted(memoryKeyFor(tag), full);
-          if (deliveredPartial) refreshTranslatedTrack(tag);
-          else resolve(full);
+          const origin = event.fromCache ? 'extension cache' : 'fresh translation';
+          if (deliveredPartial) {
+            log.debug(`background: all ${cues.length} cues done after ${elapsedSince(startedAt)}, refreshing track`);
+            refreshTranslatedTrack(tag);
+          } else {
+            log.debug(`serve: COMPLETE from ${origin}, ${cues.length} cues in ${elapsedSince(startedAt)}`);
+            resolve(full);
+          }
         } else if (event?.type === JOB_EVENT.FAILED) {
           log.warn('translation job failed:', event.message);
-          deliver();
+          deliver('job failed');
         }
       }
     );
@@ -259,17 +276,30 @@ function isTranslatedPlayerTrack(track) {
 // completedTtml without touching the network.
 async function refreshTranslatedTrack(tag) {
   const player = getActivePlayer();
-  if (!player) return;
+  if (!player) {
+    log.debug('refresh: skipped, player API not found');
+    return;
+  }
   try {
     const playingMovieId = String(player.getMovieId?.() ?? '');
-    if (tag.movieId && playingMovieId && playingMovieId !== String(tag.movieId)) return;
+    if (tag.movieId && playingMovieId && playingMovieId !== String(tag.movieId)) {
+      log.debug(`refresh: skipped, now playing ${playingMovieId} not ${tag.movieId}`);
+      return;
+    }
     const active = player.getTimedTextTrack?.();
-    if (!isTranslatedPlayerTrack(active)) return;
+    if (!isTranslatedPlayerTrack(active)) {
+      log.debug('refresh: skipped, translated track is not selected');
+      return;
+    }
     const tracks = player.getTimedTextTrackList?.() ?? [];
     const detour =
       tracks.find((track) => track?.isNoneTrack) ??
       tracks.find((track) => track && !isTranslatedPlayerTrack(track));
-    if (!detour) return;
+    if (!detour) {
+      log.debug('refresh: skipped, no other track to switch through');
+      return;
+    }
+    log.debug(`refresh: switching to "${detour.displayName ?? 'Off'}" and back; expect a "request" line next`);
     await player.setTimedTextTrack(detour);
     await player.setTimedTextTrack(active);
   } catch (err) {
@@ -404,13 +434,22 @@ async function fetchSourceTtml(xhr, request) {
 
 async function serveInterceptedRequest(xhr, request, body) {
   request.mode = 'emulated';
-  const memoryKey = memoryKeyFor(request.tag);
+  const { tag } = request;
+  log.debug(
+    `request: Cadmium asked for translated track (movie ${tag.movieId || '?'}, source track ${tag.sourceTrackId || '?'}, responseType "${xhr.responseType}")`
+  );
+  const memoryKey = memoryKeyFor(tag);
   let ttml = memoryKey ? completedTtml.get(memoryKey) : undefined;
+  if (!memoryKey) log.debug('memory: manifest had no movie id, page memory disabled for this track');
 
-  if (ttml === undefined) {
+  if (ttml !== undefined) {
+    log.debug('serve: COMPLETE from page memory, no network request');
+  } else {
     let sourceText;
     try {
+      const fetchStartedAt = performance.now();
       sourceText = await fetchSourceTtml(xhr, request);
+      log.debug(`network: fetched source TTML from CDN (${sourceText.length} chars) in ${elapsedSince(fetchStartedAt)}`);
     } catch (err) {
       if (request.aborted) return;
       log.warn('subtitle fetch failed, handing the request back to the native XHR:', err);
@@ -427,7 +466,10 @@ async function serveInterceptedRequest(xhr, request, body) {
   }
 
   // Aborted, or Cadmium reused this XHR object with a new open() while we were translating.
-  if (request.aborted || interceptedRequests.get(xhr) !== request) return;
+  if (request.aborted || interceptedRequests.get(xhr) !== request) {
+    log.debug('request: dropped, Cadmium aborted or reused the XHR');
+    return;
+  }
   request.settled = true;
   fulfillXhr(xhr, absoluteUrl(request.cleanUrl), ttml);
 }
@@ -471,6 +513,7 @@ xhrProto.abort = function abort() {
   if (request?.mode === 'emulated' && !request.settled && !request.aborted) {
     request.aborted = true;
     request.controller?.abort();
+    log.debug('request: Cadmium aborted the translated track request');
     emulateAbort(this);
   }
   return nativeAbort.apply(this, arguments);

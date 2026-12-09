@@ -3,6 +3,7 @@ import { DEFAULT_SECRETS, DEFAULT_SETTINGS, PROVIDERS, PROVIDER_META, TARGET_LAN
 const el = (id) => document.getElementById(id);
 
 const toggleEnabled = el('toggle-enabled');
+const toggleDebug = el('debug-enabled');
 const statusTitle = el('status-title');
 const progressWrap = el('progress-wrap');
 const progressFill = el('progress-fill');
@@ -211,6 +212,7 @@ function updateProviderVisibility(providerId) {
 function renderSettings(s) {
   currentSettings = { ...DEFAULT_SETTINGS, ...DEFAULT_SECRETS, ...s };
   toggleEnabled.checked = Boolean(currentSettings.enabled);
+  toggleDebug.checked = Boolean(currentSettings.debug);
   targetSelect.setValue(currentSettings.targetLang);
   providerSelect.setValue(currentSettings.provider);
   updateProviderVisibility(currentSettings.provider);
@@ -227,6 +229,7 @@ function renderSettings(s) {
 function collectPatchFromInputs() {
   return {
     enabled: toggleEnabled.checked,
+    debug: toggleDebug.checked,
     targetLang: targetSelect.getValue(),
     provider: providerSelect.getValue(),
     googleCloudApiKey: googleCloudKeyInput.value.trim(),
@@ -382,6 +385,7 @@ function showTestFeedback(text, type = '', autoFadeMs = type === 'ok' ? 2000 : 0
 setInterval(refreshTabStatus, STATUS_POLL_MS);
 
 toggleEnabled.addEventListener('change', () => persistPatch({ enabled: toggleEnabled.checked }));
+toggleDebug.addEventListener('change', () => persistPatch({ debug: toggleDebug.checked }));
 
 [
   googleCloudKeyInput,
