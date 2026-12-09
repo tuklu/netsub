@@ -1,0 +1,13 @@
+{
+  "name": "netflix-subtitle-translator",
+  "version": "2.0.0",
+  "description": "MV3 extension that adds translated subtitle tracks to Netflix's native player pipeline.",
+  "type": "module",
+  "scripts": {
+    "build": "bun build src/main-interceptor.js src/isolated-bridge.js src/background.js src/popup.js --outdir extension/build --format iife --target browser",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@xmldom/xmldom": "^0.9.12"
+  }
+}
