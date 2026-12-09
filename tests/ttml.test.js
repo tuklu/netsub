@@ -8,6 +8,7 @@ import {
   extractCues,
   fingerprintCues,
   parseTtmlDocument,
+  parseTtmlTime,
   serializeTtml,
 } from '../src/shared/ttml.js';
 
@@ -108,4 +109,13 @@ test('fingerprintCues changes with content and is stable otherwise', () => {
 
 test('parseTtmlDocument rejects malformed XML', () => {
   assert.throws(() => parse('<tt><body><p>unclosed</body></tt>'));
+});
+
+test('parseTtmlTime handles ticks, clock, frames, and units', () => {
+  assert.equal(parseTtmlTime('15000000t', { tickRate: 10000000 }), 1500);
+  assert.equal(parseTtmlTime('12.5s'), 12500);
+  assert.equal(parseTtmlTime('750ms'), 750);
+  assert.equal(parseTtmlTime('00:01:02.345'), 62345);
+  assert.equal(parseTtmlTime('00:00:10:12', { effectiveFrameRate: 24 }), 10500);
+  assert.equal(parseTtmlTime('nonsense'), null);
 });

@@ -6,14 +6,78 @@
  *
  * DOMParser / XMLSerializer are injectable so the same code runs in the page and under xmldom.
  */
-import { parseTtmlTime } from './subtitle-format.js';
-
 const XML_NS = 'http://www.w3.org/XML/1998/namespace';
 const TICKS_PER_MS = 10_000;
 const TEXT_NODE = 3;
 const CDATA_NODE = 4;
 const ELEMENT_NODE = 1;
 const MIN_UNSPACED_SPLIT_LENGTH = 10;
+
+// TTML time expression (ticks, clock, frames, or unit suffix) to milliseconds; null if invalid.
+export function parseTtmlTime(expr, options = {}) {
+  if (expr == null) return null;
+  const value = String(expr).trim();
+  if (!value) return null;
+
+  const tickRate = options.tickRate || 10000000;
+  const frameRate = options.effectiveFrameRate || 24;
+
+  const tickMatch = /^(\d+(?:\.\d+)?)t$/i.exec(value);
+  if (tickMatch) {
+    return Math.round((Number.parseFloat(tickMatch[1]) / tickRate) * 1000);
+  }
+
+  const msMatch = /^(\d+(?:\.\d+)?)ms$/i.exec(value);
+  if (msMatch) {
+    return Math.round(Number.parseFloat(msMatch[1]));
+  }
+
+  const secMatch = /^(\d+(?:\.\d+)?)s$/i.exec(value);
+  if (secMatch) {
+    return Math.round(Number.parseFloat(secMatch[1]) * 1000);
+  }
+
+  const minMatch = /^(\d+(?:\.\d+)?)m$/i.exec(value);
+  if (minMatch) {
+    return Math.round(Number.parseFloat(minMatch[1]) * 60 * 1000);
+  }
+
+  const hrMatch = /^(\d+(?:\.\d+)?)h$/i.exec(value);
+  if (hrMatch) {
+    return Math.round(Number.parseFloat(hrMatch[1]) * 3600 * 1000);
+  }
+
+  // HH:MM:SS:FF
+  const frameClockMatch = /^(\d+):(\d{2}):(\d{2}):(\d+(?:\.\d+)?)$/.exec(value);
+  if (frameClockMatch) {
+    const h = Number.parseInt(frameClockMatch[1], 10);
+    const m = Number.parseInt(frameClockMatch[2], 10);
+    const s = Number.parseInt(frameClockMatch[3], 10);
+    const f = Number.parseFloat(frameClockMatch[4]);
+    return Math.round((h * 3600 + m * 60 + s + f / frameRate) * 1000);
+  }
+
+  // HH:MM:SS(.mmm)
+  const clockMatch = /^(\d+):(\d{2}):(\d{2})(?:[.,](\d+))?$/.exec(value);
+  if (clockMatch) {
+    const h = Number.parseInt(clockMatch[1], 10);
+    const m = Number.parseInt(clockMatch[2], 10);
+    const s = Number.parseInt(clockMatch[3], 10);
+    const frac = clockMatch[4] ? Number.parseFloat(`0.${clockMatch[4]}`) : 0;
+    return Math.round((h * 3600 + m * 60 + s + frac) * 1000);
+  }
+
+  // MM:SS(.mmm)
+  const shortClockMatch = /^(\d{2}):(\d{2})(?:[.,](\d+))?$/.exec(value);
+  if (shortClockMatch) {
+    const m = Number.parseInt(shortClockMatch[1], 10);
+    const s = Number.parseInt(shortClockMatch[2], 10);
+    const frac = shortClockMatch[3] ? Number.parseFloat(`0.${shortClockMatch[3]}`) : 0;
+    return Math.round((m * 60 + s + frac) * 1000);
+  }
+
+  return null;
+}
 
 function attributeByLocalName(element, localName) {
   const attributes = element?.attributes;

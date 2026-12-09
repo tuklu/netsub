@@ -109,10 +109,6 @@ test('job translates the playhead batch first, then the whole episode, and cache
   const status = await sendMessage({ type: 'GET_JOB_STATUS', tabId: 1 });
   assert.equal(status.job.state, 'done');
   assert.equal(status.job.translated, 100);
-
-  const exported = await sendMessage({ type: 'EXPORT_SUBTITLES', tabId: 1, format: 'srt' });
-  assert.equal(exported.ok, true);
-  assert.match(exported.content, /^1\n00:00:00,000 --> 00:00:01,000\nT\(line 0\)/);
 });
 
 test('a repeat job for the same episode is served from cache without any requests', async () => {

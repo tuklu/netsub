@@ -75,12 +75,6 @@
         : { ok: true, sample: 'Good morning, how are you?' };
     },
     CLEAR_CACHE: async () => ({ ok: true }),
-    EXPORT_SUBTITLES: async ({ format }) => ({
-      ok: true,
-      filename: `lab.${format}`,
-      mimeType: format === 'srt' ? 'application/x-subrip' : 'text/vtt',
-      content: '1\n00:00:01,000 --> 00:00:02,000\nHello\n',
-    }),
   };
 
   window.chrome = {

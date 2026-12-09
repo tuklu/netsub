@@ -12,7 +12,6 @@ import {
 } from './shared/constants.js';
 import { findPivotIndex, planNextBatch } from './shared/planner.js';
 import { TranslationError, translateTexts } from './shared/providers.js';
-import { cuesToSrt, cuesToVtt } from './shared/subtitle-format.js';
 
 const CACHE_PREFIX = 'ttc:';
 const CACHE_INDEX_KEY = 'ttc_index';
@@ -22,7 +21,6 @@ const CACHE_MAX_BYTES = 8 * 1024 * 1024;
 const CACHE_PERSIST_DEBOUNCE_MS = 1500;
 const LEGACY_CACHE_KEY = 'netsub_translation_cache_v1';
 const MAX_ATTEMPTS = 4;
-const TICKS_PER_MS = 10_000;
 
 const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS);
 const SECRET_KEYS = Object.keys(DEFAULT_SECRETS);
@@ -423,25 +421,6 @@ function jobStatus(job) {
   };
 }
 
-function exportJob(job, format) {
-  if (!job || job.cues.length === 0) {
-    throw new Error('No translated track in this tab yet. Select the [Translated] subtitle track first.');
-  }
-  const cues = job.cues
-    .map((cue, i) => ({
-      beginMs: cue.beginTicks / TICKS_PER_MS,
-      endMs: cue.endTicks / TICKS_PER_MS,
-      text: job.translations[i] || cue.text,
-    }))
-    .filter((cue) => Number.isFinite(cue.beginMs) && Number.isFinite(cue.endMs));
-  const isVtt = format === 'vtt';
-  return {
-    filename: `netflix-${job.movieId || 'subtitles'}-${job.targetLang}.${isVtt ? 'vtt' : 'srt'}`,
-    content: isVtt ? cuesToVtt(cues) : cuesToSrt(cues),
-    mimeType: isVtt ? 'text/vtt' : 'application/x-subrip',
-  };
-}
-
 const messageHandlers = {
   GET_SETTINGS: async () => ({ settings: await loadSettings() }),
   UPDATE_SETTINGS: async (message) => ({ settings: await saveSettings(message.patch ?? {}) }),
@@ -473,7 +452,6 @@ const messageHandlers = {
     }
     return {};
   },
-  EXPORT_SUBTITLES: async (message) => exportJob(jobsByTab.get(message.tabId), message.format),
 };
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
