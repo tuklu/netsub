@@ -11,24 +11,28 @@ renders it with native styling, positioning, and your Netflix subtitle appearanc
 Netflix page (MAIN world)            ISOLATED world             Service worker
 main-interceptor.js                  isolated-bridge.js         background.js
 -------------------------            -------------------        ---------------------------
-JSON.parse / Response.json|text  ->  settings from storage  ->
+JSON.parse / Response.json|text  <-  settings from storage
   add "<Lang> [Translated]" to
-  timedtexttracks, URLs tagged
-  with __ext_translate=...
-Cadmium XHR for tagged URL:
-  strip tag, fetch signed TTML,
-  extract <p> cues            --->   window.postMessage  --->   runtime Port job:
+  timedtexttracks (one TTML
+  profile, URL tagged)
+  on /watch: prefetch source
+  TTML, extract <p> cues      --->   window.postMessage  --->   runtime Port job:
                                      + playhead heartbeat        cache lookup, playhead-first
-  fulfill XHR on first        <---                       <---    batches with context,
-  (playhead) batch                                               rate limiting, episode cache
-  job done -> re-select track
-  -> served from memory
+  translations accumulate     <---                       <---    batches with context,
+                                                                 rate limiting, episode cache
+Cadmium XHR for tagged URL:
+  reuse prefetched translation,
+  hold until done (max 15 s),
+  fulfill the original XHR
 ```
 
-- The playhead batch is translated first and the XHR is fulfilled immediately (cues not yet
-  translated show the source text). The rest of the episode translates in the background; when it
-  finishes, the track is re-selected through the player API and the re-download is answered from
-  memory with the complete translation.
+- Cadmium downloads a subtitle file once per session and never re-requests it (verified on live
+  Netflix: re-selecting the track via the player API or the menu triggers no new request). So the
+  translation starts as soon as the track list arrives on a `/watch` page, and Cadmium's request
+  is held until it finishes, up to 15 s. If the limit is hit (slow provider, first watch), the
+  untranslated cues keep their source text; a reload serves the complete result from cache.
+- Prefetch translates the episode even if you never pick the translated track; with paid
+  providers that costs API usage per episode watched. Trailers on browse pages are never prefetched.
 - Translations replace only the children of each `<p>`; timing attributes are never touched.
   Line structure is mapped 1:1 per cue, with per-line span styles preserved.
 - Completed episodes are cached in `chrome.storage.local` (keyed by source track, content

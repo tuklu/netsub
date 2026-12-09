@@ -32,10 +32,10 @@ export function isSyntheticTrack(track) {
   return String(track?.new_track_id ?? '').includes(SYNTHETIC_ID_MARK);
 }
 
-// Image-based subtitle profiles (nflx-cmisc) are bitmap archives, not text we can translate.
-function isImageProfile(profile, downloadable) {
-  return /cmisc/i.test(profile) || downloadable?.isImage === true;
-}
+// Only TTML-family profiles can be parsed and rewritten. This excludes WebVTT and the bitmap
+// profiles (nflx-cmisc).
+const TTML_PROFILE_PATTERN = /imsc|dfxp|ttml|simplesdh/i;
+const PREFERRED_PROFILE_PATTERN = /imsc1\.1/i;
 
 function downloadUrlsOf(downloadable) {
   if (downloadable?.downloadUrls && typeof downloadable.downloadUrls === 'object') {
@@ -47,11 +47,20 @@ function downloadUrlsOf(downloadable) {
   return [];
 }
 
-function textProfilesOf(track) {
+function ttmlProfilesOf(track) {
   return Object.entries(track?.ttDownloadables ?? {}).filter(
     ([profile, downloadable]) =>
-      downloadable && !isImageProfile(profile, downloadable) && downloadUrlsOf(downloadable).length > 0
+      TTML_PROFILE_PATTERN.test(profile) &&
+      downloadable?.isImage !== true &&
+      downloadUrlsOf(downloadable).length > 0
   );
+}
+
+// The synthetic track offers exactly one profile so the file prefetched at manifest time is the
+// same file Cadmium later requests.
+function preferredProfileOf(track) {
+  const profiles = ttmlProfilesOf(track);
+  return profiles.find(([profile]) => PREFERRED_PROFILE_PATTERN.test(profile)) ?? profiles[0] ?? null;
 }
 
 function sourceTrackRank(track, targetLang) {
@@ -69,7 +78,7 @@ export function pickSourceTrack(tracks, targetLang) {
       track &&
       !track.isNoneTrack &&
       !isSyntheticTrack(track) &&
-      textProfilesOf(track).length > 0
+      preferredProfileOf(track) !== null
   );
   if (usable.length === 0) return null;
   return usable.reduce((best, track) =>
@@ -170,12 +179,25 @@ function tagDownloadable(downloadable, tag) {
   return tagged;
 }
 
+function translateTagFor(source, { targetLang, movieId }) {
+  return {
+    targetLang,
+    sourceLang: toProviderLanguage(source.language),
+    sourceTrackId: String(source.new_track_id ?? source.id ?? ''),
+    movieId: movieId == null ? '' : String(movieId),
+  };
+}
+
+/**
+ * @returns {{track: object, tag: object, profile: string, sourceUrl: string}}
+ */
 export function buildSyntheticTrack(source, { targetLang, targetLabel, movieId = '' }) {
   const suffix = `${SYNTHETIC_ID_MARK}${targetLang}`;
   const track = structuredClone(source);
-  const sourceTrackId = source.new_track_id ?? source.id ?? '';
+  const tag = translateTagFor(source, { targetLang, movieId });
+  const [profile, downloadable] = preferredProfileOf(source);
 
-  track.new_track_id = `${sourceTrackId}${suffix}`;
+  track.new_track_id = `${tag.sourceTrackId}${suffix}`;
   if (source.id != null) track.id = `${source.id}${suffix}`;
   track.language = targetLang;
   track.languageDescription = `${targetLabel} ${TRANSLATED_LABEL_SUFFIX}`;
@@ -184,31 +206,28 @@ export function buildSyntheticTrack(source, { targetLang, targetLabel, movieId =
   track.isNoneTrack = false;
   if ('isLanguageLeftToRight' in track) track.isLanguageLeftToRight = !isRightToLeft(targetLang);
   if ('rawTrackType' in track) track.rawTrackType = 'subtitles';
+  track.ttDownloadables = { [profile]: tagDownloadable(downloadable, buildTranslateTag(tag)) };
 
-  const tag = buildTranslateTag({
-    targetLang,
-    sourceLang: toProviderLanguage(source.language),
-    sourceTrackId,
-    movieId,
-  });
-  track.ttDownloadables = Object.fromEntries(
-    textProfilesOf(source).map(([profile, downloadable]) => [profile, tagDownloadable(downloadable, tag)])
-  );
-  return track;
+  return { track, tag, profile, sourceUrl: downloadUrlsOf(downloadable)[0] };
 }
 
-// Mutates `root` in place. Idempotent: a container that already holds a synthetic track is
-// skipped, so the same payload passing through Response.text and JSON.parse is injected once.
+/**
+ * Mutates `root` in place and reports one result per subtitle track list found. Idempotent: a
+ * list that already holds a synthetic track is skipped, so a payload passing through both
+ * Response.text and JSON.parse is injected once.
+ *
+ * @returns {Array<{status: 'injected', tag: object, profile: string, sourceUrl: string}
+ *   | {status: 'already-injected' | 'no-source'}>}
+ */
 export function injectSyntheticTracks(root, { targetLang, targetLabel }) {
-  let injected = 0;
-  for (const container of findTrackContainers(root)) {
+  return findTrackContainers(root).map((container) => {
     const tracks = container.timedtexttracks;
-    if (tracks.some(isSyntheticTrack)) continue;
+    if (tracks.some(isSyntheticTrack)) return { status: 'already-injected' };
     const source = pickSourceTrack(tracks, targetLang);
-    if (!source) continue;
+    if (!source) return { status: 'no-source' };
     const movieId = container.movieId ?? container.viewableId ?? '';
-    tracks.push(buildSyntheticTrack(source, { targetLang, targetLabel, movieId }));
-    injected++;
-  }
-  return injected;
+    const { track, ...rest } = buildSyntheticTrack(source, { targetLang, targetLabel, movieId });
+    tracks.push(track);
+    return { status: 'injected', ...rest };
+  });
 }

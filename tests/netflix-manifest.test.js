@@ -26,6 +26,7 @@ function track(overrides = {}) {
     ttDownloadables: {
       'imsc1.1': { downloadUrls: { 101: SIGNED_URL } },
       'dfxp-ls-sdh': { downloadUrls: { 101: `${SIGNED_URL}&p=dfxp` } },
+      'webvtt-lssdh-ios8': { downloadUrls: { 101: `${SIGNED_URL}&p=vtt` } },
       'nflx-cmisc': { downloadUrls: { 101: `${SIGNED_URL}&p=img` }, isImage: true },
     },
     ...overrides,
@@ -55,10 +56,17 @@ test('pickSourceTrack avoids translating a track that is already in the target l
   assert.equal(pickSourceTrack([english, japanese], 'en').new_track_id, 'ja');
 });
 
-test('injectSyntheticTracks clones the source, tags every text profile, drops image profiles', () => {
+test('injectSyntheticTracks clones the source with one tagged TTML profile and reports prefetch info', () => {
   const payload = manifest([track()]);
-  const injected = injectSyntheticTracks(payload, { targetLang: 'ar', targetLabel: 'Arabic' });
-  assert.equal(injected, 1);
+  const results = injectSyntheticTracks(payload, { targetLang: 'ar', targetLabel: 'Arabic' });
+  assert.deepEqual(results, [
+    {
+      status: 'injected',
+      tag: { targetLang: 'ar', sourceLang: 'ja', sourceTrackId: 'T:1:ja', movieId: '81234567' },
+      profile: 'imsc1.1',
+      sourceUrl: SIGNED_URL,
+    },
+  ]);
 
   const tracks = payload.result.timedtexttracks;
   assert.equal(tracks.length, 2);
@@ -69,7 +77,7 @@ test('injectSyntheticTracks clones the source, tags every text profile, drops im
   assert.equal(synthetic.language, 'ar');
   assert.equal(synthetic.languageDescription, 'Arabic [Translated]');
   assert.equal(synthetic.isLanguageLeftToRight, false);
-  assert.deepEqual(Object.keys(synthetic.ttDownloadables).sort(), ['dfxp-ls-sdh', 'imsc1.1']);
+  assert.deepEqual(Object.keys(synthetic.ttDownloadables), ['imsc1.1']);
 
   const url = synthetic.ttDownloadables['imsc1.1'].downloadUrls[101];
   assert.deepEqual(readTranslateTag(url), {
@@ -89,7 +97,9 @@ test('injectSyntheticTracks is idempotent across repeated parses', () => {
   const payload = manifest([track()]);
   injectSyntheticTracks(payload, { targetLang: 'en', targetLabel: 'English' });
   const roundTripped = JSON.parse(JSON.stringify(payload));
-  assert.equal(injectSyntheticTracks(roundTripped, { targetLang: 'en', targetLabel: 'English' }), 0);
+  assert.deepEqual(injectSyntheticTracks(roundTripped, { targetLang: 'en', targetLabel: 'English' }), [
+    { status: 'already-injected' },
+  ]);
   assert.equal(roundTripped.result.timedtexttracks.length, 2);
 });
 
@@ -104,9 +114,24 @@ test('injectSyntheticTracks supports the urls[] downloadable shape', () => {
 });
 
 test('payloads without usable tracks are left alone', () => {
-  const payload = manifest([track({ isNoneTrack: true })]);
-  assert.equal(injectSyntheticTracks(payload, { targetLang: 'en', targetLabel: 'English' }), 0);
-  assert.equal(injectSyntheticTracks({ unrelated: [1, 2, 3] }, { targetLang: 'en', targetLabel: 'English' }), 0);
+  const options = { targetLang: 'en', targetLabel: 'English' };
+  assert.deepEqual(injectSyntheticTracks(manifest([track({ isNoneTrack: true })]), options), [
+    { status: 'no-source' },
+  ]);
+  assert.deepEqual(injectSyntheticTracks({ unrelated: [1, 2, 3] }, options), []);
+});
+
+test('falls back to another TTML profile and never offers WebVTT-only tracks', () => {
+  const options = { targetLang: 'en', targetLabel: 'English' };
+  const dfxpOnly = manifest([
+    track({ ttDownloadables: { 'dfxp-ls-sdh': { downloadUrls: { 1: SIGNED_URL } } } }),
+  ]);
+  assert.equal(injectSyntheticTracks(dfxpOnly, options)[0].profile, 'dfxp-ls-sdh');
+
+  const vttOnly = manifest([
+    track({ ttDownloadables: { 'webvtt-lssdh-ios8': { downloadUrls: { 1: SIGNED_URL } } } }),
+  ]);
+  assert.deepEqual(injectSyntheticTracks(vttOnly, options), [{ status: 'no-source' }]);
 });
 
 test('stripTranslateTag only removes our params and never re-encodes the signed query', () => {

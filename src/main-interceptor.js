@@ -2,14 +2,15 @@
  * MAIN world, document_start.
  *
  * 1. Manifest hook: adds a synthetic "<Lang> [Translated]" entry to every `timedtexttracks`
- *    payload so Netflix's own menu lists it and Cadmium renders it natively.
- * 2. XHR hook: when Cadmium downloads that track (URL carries the __ext_ tag), fetch the real
- *    TTML from the clean signed URL, translate it, and fulfill the original XHR object.
+ *    payload so Netflix's own menu lists it and Cadmium renders it natively. On /watch pages the
+ *    source track is fetched and translated right away (prefetch), before anyone selects it.
+ * 2. XHR hook: when Cadmium downloads that track (URL carries the __ext_ tag), answer the original
+ *    XHR object with the translated TTML.
  *
- * Delivery: the XHR is fulfilled as soon as the batch around the playhead is translated (or
- * FIRST_BATCH_WAIT_MS passes); untranslated cues keep their source text. When the background job
- * finishes, the track is re-selected through the player API and the re-download is served from
- * memory. Any failure serves the original TTML so subtitles never break.
+ * Cadmium downloads a subtitle file once per session and never re-requests it, so the response
+ * has to be as complete as possible: the XHR is held until the translation finishes, up to
+ * HOLD_LIMIT_MS, then served with whatever is done (untranslated cues keep their source text;
+ * a reload serves the full result from cache). Any failure serves the original TTML.
  */
 import {
   JOB_EVENT,
@@ -21,8 +22,6 @@ import {
 } from './shared/bridge-protocol.js';
 import {
   MANIFEST_MARKER,
-  SYNTHETIC_ID_MARK,
-  TRANSLATED_LABEL_SUFFIX,
   injectSyntheticTracks,
   readTranslateTag,
   stripTranslateTag,
@@ -36,8 +35,9 @@ import {
   serializeTtml,
 } from './shared/ttml.js';
 
-const FIRST_BATCH_WAIT_MS = 4000;
-const COMPLETED_TTML_LIMIT = 6;
+const HOLD_LIMIT_MS = 15_000;
+const TRACK_TRANSLATION_LIMIT = 6;
+const WATCH_PAGE_PATTERN = /^\/watch\//;
 const TTML_CONTENT_TYPE = 'application/ttml+xml';
 const EMULATED_RESPONSE_TYPES = new Set(['', 'text', 'arraybuffer', 'blob', 'document']);
 const EMULATED_XHR_PROPS = [
@@ -73,7 +73,8 @@ const nativeSetRequestHeader = xhrProto.setRequestHeader;
 const nativeAbort = xhrProto.abort;
 
 let settings = null;
-const completedTtml = new Map();
+// memory key -> translation record, shared by the prefetch and Cadmium's request
+const trackTranslations = new Map();
 const jobListeners = new Map();
 let jobSequence = 0;
 
@@ -86,7 +87,7 @@ window.addEventListener('message', (event) => {
     const previous = settings;
     settings = payload;
     // Memory keys already include the target language; only a provider switch invalidates them.
-    if (previous && previous.provider !== payload?.provider) completedTtml.clear();
+    if (previous && previous.provider !== payload?.provider) trackTranslations.clear();
   } else if (type === MSG.JOB_EVENT) {
     jobListeners.get(payload?.jobId)?.(payload.event);
   }
@@ -110,12 +111,19 @@ function injectIntoPayload(payload, via) {
   // If they are somehow missing, leave Netflix untouched.
   if (!settings?.enabled || !payload || typeof payload !== 'object') return false;
   try {
-    const injected = injectSyntheticTracks(payload, {
+    const results = injectSyntheticTracks(payload, {
       targetLang: settings.targetLang,
       targetLabel: settings.targetLabel,
     });
-    if (injected > 0) log.debug(`manifest: added "${settings.targetLabel} [Translated]" track via ${via}`);
-    return injected > 0;
+    const injected = results.filter((result) => result.status === 'injected');
+    for (const result of injected) {
+      log.debug(
+        `manifest: added "${settings.targetLabel} [Translated]" track via ${via} (movie ${result.tag.movieId || '?'}, ${result.tag.sourceLang} source, ${result.profile})`
+      );
+      // Out of the JSON.parse call stack; Netflix is still busy with this payload.
+      setTimeout(() => prefetchTrack(result), 0);
+    }
+    return injected.length > 0;
   } catch (err) {
     log.warn('track injection failed:', err);
     return false;
@@ -163,58 +171,81 @@ function parseTtml(text) {
   }
 }
 
+// Netflix track ids like "T:2:1;1;ko;0;0;0;0;" repeat across titles, so the movie id is required.
 function memoryKeyFor(tag) {
   return tag.movieId && tag.sourceTrackId ? `${tag.movieId}|${tag.sourceTrackId}|${tag.targetLang}` : null;
 }
 
-function rememberCompleted(key, ttml) {
+function rememberTranslation(key, record) {
   if (!key) return;
-  completedTtml.delete(key);
-  completedTtml.set(key, ttml);
-  while (completedTtml.size > COMPLETED_TTML_LIMIT) {
-    completedTtml.delete(completedTtml.keys().next().value);
+  trackTranslations.delete(key);
+  trackTranslations.set(key, record);
+  while (trackTranslations.size > TRACK_TRANSLATION_LIMIT) {
+    trackTranslations.delete(trackTranslations.keys().next().value);
   }
 }
 
-async function translateTtml(sourceText, tag) {
-  const doc = parseTtml(sourceText);
-  const cues = extractCues(doc);
-  if (cues.length === 0) return sourceText;
+function forgetTranslation(key, record) {
+  if (key && trackTranslations.get(key) === record) trackTranslations.delete(key);
+}
 
+async function fetchText(url, init = {}) {
+  const response = await nativeFetch.call(window, url, init);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return nativeResponseText.call(response);
+}
+
+/**
+ * One translation of one source track. `ready` settles once the source TTML is fetched, parsed
+ * and the background job started; `finished` resolves when the job completes or fails.
+ */
+function createTrackTranslation(tag, loadSource) {
+  const key = memoryKeyFor(tag);
   const startedAt = performance.now();
-  const translations = new Array(cues.length).fill(null);
-  const translatedCount = () => translations.filter(Boolean).length;
-  log.debug(`translate: ${cues.length} cues, ${tag.sourceLang} -> ${tag.targetLang}, provider ${settings?.provider ?? '?'}`);
-  const render = () => {
-    try {
-      translations.forEach((text, i) => {
-        if (text) applyCueTranslation(cues[i], text);
-      });
-      return serializeTtml(doc, sourceText);
-    } catch (err) {
-      log.warn('TTML rewrite failed, serving original:', err);
-      return sourceText;
-    }
+  const record = {
+    tag,
+    sourceText: null,
+    doc: null,
+    cues: [],
+    translations: [],
+    complete: false,
+    isFinished: false,
+    serialized: null,
   };
-
-  return new Promise((resolve) => {
-    let delivered = false;
-    const deliver = (reason) => {
-      if (delivered) return;
-      delivered = true;
-      clearTimeout(timer);
-      log.debug(`serve: PARTIAL (${reason}) ${translatedCount()}/${cues.length} cues translated after ${elapsedSince(startedAt)}`);
-      resolve(render());
+  let markFinished;
+  record.finished = new Promise((resolve) => {
+    markFinished = () => {
+      record.isFinished = true;
+      resolve();
     };
-    const timer = setTimeout(() => deliver(`no playhead batch within ${FIRST_BATCH_WAIT_MS}ms`), FIRST_BATCH_WAIT_MS);
+  });
+  record.translatedCount = () => record.translations.filter(Boolean).length;
 
+  record.ready = (async () => {
+    const fetchStartedAt = performance.now();
+    record.sourceText = await loadSource();
+    log.debug(
+      `network: fetched source TTML from CDN (${record.sourceText.length} chars) in ${elapsedSince(fetchStartedAt)}`
+    );
+    record.doc = parseTtml(record.sourceText);
+    record.cues = extractCues(record.doc);
+    record.translations = new Array(record.cues.length).fill(null);
+    if (record.cues.length === 0) {
+      record.complete = true;
+      markFinished();
+      return;
+    }
+
+    log.debug(
+      `translate: ${record.cues.length} cues, ${tag.sourceLang} -> ${tag.targetLang}, provider ${settings?.provider ?? '?'}`
+    );
     startTranslationJob(
       {
-        baseKey: `${tag.sourceTrackId}|${fingerprintCues(cues)}`,
+        baseKey: `${tag.sourceTrackId}|${fingerprintCues(record.cues)}`,
         sourceLang: tag.sourceLang,
         targetLang: tag.targetLang,
         movieId: tag.movieId,
-        cues: cues.map((cue) => ({
+        cues: record.cues.map((cue) => ({
           text: cueText(cue),
           beginTicks: cue.beginTicks,
           endTicks: cue.endTicks,
@@ -222,89 +253,56 @@ async function translateTtml(sourceText, tag) {
       },
       (event) => {
         if (event?.type === JOB_EVENT.BATCH) {
-          for (const [i, text] of event.entries) translations[i] = text;
-          if (event.priority) deliver('playhead batch ready');
+          for (const [i, text] of event.entries) record.translations[i] = text;
         } else if (event?.type === JOB_EVENT.DONE) {
           event.translations.forEach((text, i) => {
-            translations[i] = text;
+            record.translations[i] = text;
           });
-          const deliveredPartial = delivered;
-          delivered = true;
-          clearTimeout(timer);
-          const full = render();
-          rememberCompleted(memoryKeyFor(tag), full);
-          const origin = event.fromCache ? 'extension cache' : 'fresh translation';
-          if (deliveredPartial) {
-            log.debug(`background: all ${cues.length} cues done after ${elapsedSince(startedAt)}, refreshing track`);
-            refreshTranslatedTrack(tag);
-          } else {
-            log.debug(`serve: COMPLETE from ${origin}, ${cues.length} cues in ${elapsedSince(startedAt)}`);
-            resolve(full);
-          }
+          record.complete = true;
+          log.debug(
+            `translate: all ${record.cues.length} cues ready from ${event.fromCache ? 'extension cache' : 'fresh translation'} after ${elapsedSince(startedAt)}`
+          );
+          markFinished();
         } else if (event?.type === JOB_EVENT.FAILED) {
           log.warn('translation job failed:', event.message);
-          deliver('job failed');
+          // Let the next request start over instead of reusing a dead job.
+          forgetTranslation(key, record);
+          markFinished();
         }
       }
     );
-  });
+  })();
+  return record;
 }
 
-// ---- Native track refresh ----
-
-function getActivePlayer() {
+function renderTranslation(record) {
+  if (record.serialized) return record.serialized;
   try {
-    const videoPlayer = window.netflix?.appContext?.state?.playerApp?.getAPI?.()?.videoPlayer;
-    const sessionIds = videoPlayer?.getAllPlayerSessionIds?.() ?? [];
-    const sessionId = sessionIds.find((id) => String(id).startsWith('watch')) ?? sessionIds.at(-1);
-    return sessionId ? videoPlayer.getVideoPlayerBySessionId(sessionId) : null;
-  } catch {
-    return null;
-  }
-}
-
-function isTranslatedPlayerTrack(track) {
-  if (!track) return false;
-  const ids = [track.trackId, track.new_track_id, track.id];
-  return (
-    ids.some((id) => String(id ?? '').includes(SYNTHETIC_ID_MARK)) ||
-    String(track.displayName ?? '').endsWith(TRANSLATED_LABEL_SUFFIX)
-  );
-}
-
-// Switching away and back makes Cadmium request the track again; that request is answered from
-// completedTtml without touching the network.
-async function refreshTranslatedTrack(tag) {
-  const player = getActivePlayer();
-  if (!player) {
-    log.debug('refresh: skipped, player API not found');
-    return;
-  }
-  try {
-    const playingMovieId = String(player.getMovieId?.() ?? '');
-    if (tag.movieId && playingMovieId && playingMovieId !== String(tag.movieId)) {
-      log.debug(`refresh: skipped, now playing ${playingMovieId} not ${tag.movieId}`);
-      return;
-    }
-    const active = player.getTimedTextTrack?.();
-    if (!isTranslatedPlayerTrack(active)) {
-      log.debug('refresh: skipped, translated track is not selected');
-      return;
-    }
-    const tracks = player.getTimedTextTrackList?.() ?? [];
-    const detour =
-      tracks.find((track) => track?.isNoneTrack) ??
-      tracks.find((track) => track && !isTranslatedPlayerTrack(track));
-    if (!detour) {
-      log.debug('refresh: skipped, no other track to switch through');
-      return;
-    }
-    log.debug(`refresh: switching to "${detour.displayName ?? 'Off'}" and back; expect a "request" line next`);
-    await player.setTimedTextTrack(detour);
-    await player.setTimedTextTrack(active);
+    record.translations.forEach((text, i) => {
+      if (text) applyCueTranslation(record.cues[i], text);
+    });
+    const output = serializeTtml(record.doc, record.sourceText);
+    if (record.complete) record.serialized = output;
+    return output;
   } catch (err) {
-    log.warn('native track refresh failed:', err);
+    log.warn('TTML rewrite failed, serving original:', err);
+    return record.sourceText;
   }
+}
+
+// Translate ahead of selection, but only while watching: Netflix also loads manifests for
+// trailers on browse pages, and those should not cost API calls.
+function prefetchTrack({ tag, sourceUrl }) {
+  if (!WATCH_PAGE_PATTERN.test(window.location.pathname)) return;
+  const key = memoryKeyFor(tag);
+  if (!key || !sourceUrl || trackTranslations.has(key)) return;
+  log.debug(`prefetch: translating movie ${tag.movieId} ahead of selection`);
+  const record = createTrackTranslation(tag, () => fetchText(sourceUrl));
+  rememberTranslation(key, record);
+  record.ready.catch((err) => {
+    log.warn('prefetch failed, will translate on request instead:', err);
+    forgetTranslation(key, record);
+  });
 }
 
 // ---- XHR emulation ----
@@ -420,49 +418,66 @@ function absoluteUrl(url) {
   }
 }
 
-async function fetchSourceTtml(xhr, request) {
+function fetchSourceTtml(xhr, request) {
   request.controller = new AbortController();
-  const response = await nativeFetch.call(window, request.cleanUrl, {
+  return fetchText(request.cleanUrl, {
     method: request.method,
     headers: request.headers,
     credentials: xhr.withCredentials ? 'include' : 'same-origin',
     signal: request.controller.signal,
   });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return nativeResponseText.call(response);
+}
+
+// Reuses the prefetched record when there is one; otherwise starts translating from the URL
+// Cadmium asked for. Resolves null when no source TTML could be obtained.
+async function translationForRequest(xhr, request) {
+  const key = memoryKeyFor(request.tag);
+  if (!key) log.debug('memory: manifest had no movie id, no reuse for this track');
+
+  const existing = key ? trackTranslations.get(key) : undefined;
+  if (existing) {
+    try {
+      await existing.ready;
+      log.debug(
+        `request: reusing translation started earlier (${existing.isFinished ? 'finished' : `${existing.translatedCount()}/${existing.cues.length} so far`})`
+      );
+      return existing;
+    } catch {
+      forgetTranslation(key, existing);
+    }
+  }
+
+  const record = createTrackTranslation(request.tag, () => fetchSourceTtml(xhr, request));
+  rememberTranslation(key, record);
+  try {
+    await record.ready;
+    return record;
+  } catch (err) {
+    forgetTranslation(key, record);
+    if (!request.aborted) log.warn('subtitle fetch failed, handing the request back to the native XHR:', err);
+    return null;
+  }
 }
 
 async function serveInterceptedRequest(xhr, request, body) {
   request.mode = 'emulated';
   const { tag } = request;
+  const requestedAt = performance.now();
   log.debug(
     `request: Cadmium asked for translated track (movie ${tag.movieId || '?'}, source track ${tag.sourceTrackId || '?'}, responseType "${xhr.responseType}")`
   );
-  const memoryKey = memoryKeyFor(tag);
-  let ttml = memoryKey ? completedTtml.get(memoryKey) : undefined;
-  if (!memoryKey) log.debug('memory: manifest had no movie id, page memory disabled for this track');
 
-  if (ttml !== undefined) {
-    log.debug('serve: COMPLETE from page memory, no network request');
-  } else {
-    let sourceText;
-    try {
-      const fetchStartedAt = performance.now();
-      sourceText = await fetchSourceTtml(xhr, request);
-      log.debug(`network: fetched source TTML from CDN (${sourceText.length} chars) in ${elapsedSince(fetchStartedAt)}`);
-    } catch (err) {
-      if (request.aborted) return;
-      log.warn('subtitle fetch failed, handing the request back to the native XHR:', err);
-      request.mode = 'native';
-      nativeSend.call(xhr, body);
-      return;
-    }
-    try {
-      ttml = await translateTtml(sourceText, request.tag);
-    } catch (err) {
-      log.warn('translation unavailable, serving original TTML:', err);
-      ttml = sourceText;
-    }
+  const record = await translationForRequest(xhr, request);
+  if (!record) {
+    if (request.aborted) return;
+    request.mode = 'native';
+    nativeSend.call(xhr, body);
+    return;
+  }
+
+  if (!record.isFinished) {
+    log.debug(`hold: waiting up to ${HOLD_LIMIT_MS}ms for the translation to finish`);
+    await Promise.race([record.finished, new Promise((resolve) => setTimeout(resolve, HOLD_LIMIT_MS))]);
   }
 
   // Aborted, or Cadmium reused this XHR object with a new open() while we were translating.
@@ -470,6 +485,13 @@ async function serveInterceptedRequest(xhr, request, body) {
     log.debug('request: dropped, Cadmium aborted or reused the XHR');
     return;
   }
+
+  const ttml = renderTranslation(record);
+  log.debug(
+    record.complete
+      ? `serve: COMPLETE, ${record.cues.length} cues, ${elapsedSince(requestedAt)} after the request`
+      : `serve: PARTIAL, ${record.translatedCount()}/${record.cues.length} cues translated when the ${HOLD_LIMIT_MS}ms hold ran out (reload for the full track)`
+  );
   request.settled = true;
   fulfillXhr(xhr, absoluteUrl(request.cleanUrl), ttml);
 }
