@@ -111,36 +111,13 @@ select {
 }
 
 .status-text {
-  display: flex;
-  gap: 8px;
   margin: 0;
   color: var(--muted);
 }
 
-.status-text::before {
-  content: '';
-  flex: none;
-  width: 7px;
-  height: 7px;
-  margin-top: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.status[data-tone='busy'] .status-text {
-  color: var(--text);
-}
-
-.status[data-tone='busy'] .status-text::before {
-  background: var(--accent);
-}
-
+.status[data-tone='busy'] .status-text,
 .status[data-tone='ready'] .status-text {
   color: var(--text);
-}
-
-.status[data-tone='ready'] .status-text::before {
-  background: var(--ok);
 }
 
 .status[data-tone='warn'] .status-text {
